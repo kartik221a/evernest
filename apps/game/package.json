@@ -10,7 +10,6 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@evernest/shared": "*",
     "@supabase/supabase-js": "^2.47.10",
     "colyseus.js": "^0.15.26",
     "phaser": "^3.87.0",
