@@ -1,0 +1,33 @@
+export const PALETTE = {
+  skyDay: [0xaee3ff, 0xe8f7ff],
+  skyDusk: [0xffb08a, 0xffd9b8],
+  skyNight: [0x1d2a4a, 0x3c4a72],
+  cloud: 0xffffff,
+  grass: [0x9fd8a8, 0x7cc47f],
+  ground: 0xb98a5e,
+  wood: 0x8a5a33,
+  leaf: 0x6fbf73,
+  blossom: 0xf78fb3,
+  water: 0x7fc4e8,
+  waterDeep: 0x5aa7d1,
+  sand: 0xf2dcae,
+  snow: 0xf4faff,
+  mushroom: 0x9b7bff,
+  crystal: 0x7fd6ff,
+  ui: 0xfff6ea,
+  heart: 0xff6b8a,
+  gold: 0xffd98a,
+};
+
+export const CSS_THEME = {
+  bg: '#2b2233',
+  panel: 'rgba(45, 36, 54, 0.92)',
+  panelSoft: 'rgba(45, 36, 54, 0.75)',
+  accent: '#f2a6b8',
+  accent2: '#ffd98a',
+  text: '#fdf6ee',
+  textDim: '#c9b8d8',
+  good: '#9fe0a8',
+  bad: '#ff9a9a',
+  border: 'rgba(255, 214, 224, 0.25)',
+};

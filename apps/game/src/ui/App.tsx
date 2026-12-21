@@ -1,0 +1,389 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ALL_QUESTS, QUEST_MAP, MAIN_CHAIN_ORDER } from '@evernest/shared';
+import { bus, EV } from '../net/bus.js';
+import { store, gameClient } from '../net/gameClient.js';
+import { audio } from '../audio/engine.js';
+import * as api from '../net/supabaseClient.js';
+import { AuthScreen, CharacterCreator, SetupScreen, WorldHub } from './Screens.js';
+import {
+  InventoryPanel, CraftingPanel, QuestPanel, JournalPanel, MapPanel, SettingsPanel, PausePanel, DecoratePanel, PhotoComposer,
+} from './Panels.js';
+import { Icons } from './Icons.js';
+
+export type Phase = 'boot' | 'menu' | 'auth' | 'setup' | 'character' | 'hub' | 'connecting' | 'game';
+
+export function useGameTick(events: string[]): number {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const offs = events.map((e) => bus.on(e, () => setTick((t) => t + 1)));
+    return () => offs.forEach((o) => o());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return tick;
+}
+
+interface Toast {
+  id: number;
+  kind: 'info' | 'success' | 'error';
+  text: string;
+}
+interface DialogState {
+  npcId: string;
+  name: string;
+  role: string;
+  lines: string[];
+  line: number;
+}
+type PanelId = 'inventory' | 'craft' | 'quests' | 'journal' | 'map' | 'settings' | 'pause' | 'decorate' | null;
+
+let toastId = 0;
+
+export function App() {
+  const [phase, setPhase] = useState<Phase>('boot');
+  const [setupInfo, setSetupInfo] = useState<{ missing: string[] } | null>(null);
+  const [hasSession, setHasSession] = useState(false);
+  const [panel, setPanel] = useState<PanelId>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [prompt, setPrompt] = useState<{ kind: string; id: string; label: string } | null>(null);
+  const [partnerNear, setPartnerNear] = useState<{ name: string } | null>(null);
+  const [connectState, setConnectState] = useState<{ state: string; detail?: string }>({ state: 'idle' });
+  const [celebrate, setCelebrate] = useState<string | null>(null);
+  const [photo, setPhoto] = useState<string | null>(null);
+  const [region, setRegion] = useState<string>('garden');
+  const tick = useGameTick([
+    EV.SNAPSHOT, EV.INV, EV.QUESTS, EV.PLAYERS, EV.REGIONS, EV.NEARBY_CHANGED,
+  ]);
+
+  const pushToast = useCallback((t: { kind: 'info' | 'success' | 'error'; text: string }) => {
+    const id = ++toastId;
+    setToasts((list) => [...list.slice(-4), { id, ...t }]);
+    setTimeout(() => setToasts((list) => list.filter((x) => x.id !== id)), 3800);
+  }, []);
+
+  // ------------------------------------------------------------- boot
+  useEffect(() => {
+    void (async () => {
+      const probe = await api.probeTables();
+      if (!probe.ok) {
+        setSetupInfo({ missing: probe.missing });
+        setPhase('setup');
+        return;
+      }
+      const session = await api.getSession();
+      setHasSession(!!session);
+      if (!session) {
+        setPhase('menu');
+        return;
+      }
+      const profile = await api.fetchOwnProfile();
+      if (!profile || !profile.appearance) {
+        setPhase('character');
+        return;
+      }
+      store.profile = { id: profile.id, name: profile.display_name, appearance: profile.appearance };
+      setPhase('hub');
+    })();
+  }, []);
+
+  // ------------------------------------------------------------- server events
+  useEffect(() => {
+    const offs = [
+      bus.on(EV.TOAST, pushToast),
+      bus.on(EV.SNAPSHOT, () => setPhase('game')),
+      bus.on(EV.NPC_DIALOG, (d: { npcId: string; name: string; role: string; lines: string[] }) => {
+        setDialog({ ...d, line: 0 });
+      }),
+      bus.on(EV.NEARBY_CHANGED, (p) => setPrompt(p)),
+      bus.on(EV.CONNECT_STATE, (s) => setConnectState(s)),
+      bus.on(EV.QUEST_DONE, (m: { title: string }) => {
+        setCelebrate(m.title);
+        audio.sfx('chime');
+        setTimeout(() => setCelebrate(null), 3400);
+      }),
+      bus.on(EV.FATAL, (m: { message: string }) => pushToast({ kind: 'error', text: m.message })),
+      bus.on('ph:photo', (src: string) => setPhoto(src)),
+      bus.on(EV.SPOT_NEAR, (s: { kind: string }) => {
+        if (s.kind === 'photo') return;
+        pushToast({ kind: 'success', text: 'A lovely moment together…' });
+      }),
+    ];
+    return () => offs.forEach((o) => o());
+  }, [pushToast]);
+
+  // partner proximity pill
+  useEffect(() => {
+    const p = [...store.players.values()].find((pl) => pl.region === region);
+    setPartnerNear(p ? { name: p.name } : null);
+  }, [tick, region]);
+
+  // keyboard shortcuts
+  useEffect(() => {
+    if (phase !== 'game') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (dialog) return;
+      const k = e.key.toLowerCase();
+      if (k === 'escape') setPanel((p) => (p ? null : 'pause'));
+      if (k === 'i') setPanel((p) => (p === 'inventory' ? null : 'inventory'));
+      if (k === 'c') setPanel((p) => (p === 'craft' ? null : 'craft'));
+      if (k === 'j') setPanel((p) => (p === 'journal' ? null : 'journal'));
+      if (k === 'm') setPanel((p) => (p === 'map' ? null : 'map'));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [phase, dialog]);
+
+  // ------------------------------------------------------------- actions
+  const connectWorld = useCallback(async (worldId: string) => {
+    setPhase('connecting');
+    try {
+      await gameClient.connect(worldId);
+    } catch (err) {
+      pushToast({ kind: 'error', text: `Could not reach the world: ${(err as Error).message}` });
+      setPhase('hub');
+    }
+  }, [pushToast]);
+
+  const enterWorld = useCallback(() => {
+    bus.emit(EV.START_GAME, { region: 'garden' });
+    setRegion('garden');
+    setPhase('game');
+  }, []);
+
+  const logout = useCallback(async () => {
+    gameClient.leave();
+    await api.signOut();
+    bus.emit('ph:to_menu');
+    setHasSession(false);
+    setPanel(null);
+    setPhase('menu');
+  }, []);
+
+  // ------------------------------------------------------------- render
+  if (phase === 'boot') {
+    return <div className="screen-center"><div className="panel menu-card"><div className="menu-logo">Evernest</div><div className="subtitle">waking the world up…</div></div></div>;
+  }
+
+  if (phase === 'setup') {
+    return <SetupScreen missing={setupInfo?.missing ?? []} onRetry={() => window.location.reload()} />;
+  }
+
+  if (phase === 'menu') {
+    return (
+      <MenuLayer
+        onPlay={async () => {
+          audio.resume();
+          if (hasSession) {
+            const profile = await api.fetchOwnProfile();
+            if (!profile || !profile.appearance) setPhase('character');
+            else {
+              store.profile = { id: profile.id, name: profile.display_name, appearance: profile.appearance };
+              setPhase('hub');
+            }
+          } else setPhase('auth');
+        }}
+      />
+    );
+  }
+
+  if (phase === 'auth') {
+    return (
+      <AuthScreen
+        onAuthed={async () => {
+          setHasSession(true);
+          const profile = await api.fetchOwnProfile();
+          if (!profile || !profile.appearance) setPhase('character');
+          else {
+            store.profile = { id: profile.id, name: profile.display_name, appearance: profile.appearance };
+            setPhase('hub');
+          }
+        }}
+        onBack={() => setPhase('menu')}
+      />
+    );
+  }
+
+  if (phase === 'character') {
+    return (
+      <CharacterCreator
+        initial={(store.profile?.appearance as never) ?? undefined}
+        onDone={() => {
+          if (store.profile) setPhase('hub');
+          else setPhase('auth');
+        }}
+      />
+    );
+  }
+
+  if (phase === 'hub') {
+    return <WorldHub onEnterWorld={(wid) => void connectWorld(wid)} onLogout={logout} />;
+  }
+
+  if (phase === 'connecting') {
+    return (
+      <div className="screen-center">
+        <div className="panel menu-card">
+          <Icons.nest />
+          <div className="title">Entering {store.worldName || 'our world'}…</div>
+          <div className="subtitle">warming up the nest…</div>
+        </div>
+      </div>
+    );
+  }
+
+  // ------------------------------------------------------------- game HUD
+  const worldDot = connectState.state === 'connected' ? 'ok' : connectState.state === 'reconnecting' || connectState.state === 'connecting' ? 'warn' : 'bad';
+  const tracker = useMemo(() => currentTracker(), [tick]);
+
+  return (
+    <>
+      <HudTop worldName={store.worldName} dot={worldDot} region={region} onRegion={(r) => setRegion(r)} onPanel={setPanel} onPhoto={() => bus.emit(EV.PHOTO_TAKE)} />
+      {tracker && !panel && (
+        <div className="panel quest-tracker">
+          <div className="q-title">{tracker.title}</div>
+          <div className="q-step">{tracker.step}</div>
+          {tracker.counts && <div className="q-counts">{tracker.counts}</div>}
+        </div>
+      )}
+      {prompt && !panel && !dialog && <div className="prompt-pill">[E] {prompt.label}</div>}
+      {partnerNear && !panel && (
+        <div className="partner-pill">
+          <span className="chip">{partnerNear.name} is here</span>
+          <button className="btn small" onClick={() => gameClient.sendAction('interact', { kind: 'hug' })}>Hug</button>
+          <button className="btn small" onClick={() => gameClient.sendAction('interact', { kind: 'handhold' })}>Hold hands</button>
+          <button className="btn small" onClick={() => setPanel('inventory')}>Give gift</button>
+        </div>
+      )}
+      {dialog && (
+        <div className="panel dialog">
+          <div>
+            <span className="npc-name">{dialog.name}</span>
+            <span className="npc-role">{dialog.role}</span>
+          </div>
+          <div className="npc-line">{dialog.lines[dialog.line]}</div>
+          <div className="dlg-actions">
+            {dialog.line < dialog.lines.length - 1 ? (
+              <button className="btn" onClick={() => setDialog({ ...dialog, line: dialog.line + 1 })}>Next</button>
+            ) : (
+              <button className="btn" onClick={() => setDialog(null)}>See you!</button>
+            )}
+            <button className="btn ghost" onClick={() => setDialog(null)}>Skip</button>
+          </div>
+        </div>
+      )}
+      <div className="toasts">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.kind}`}>{t.text}</div>
+        ))}
+      </div>
+      {celebrate && (
+        <div className="celebrate">
+          <div className="big">Quest complete!</div>
+          <div className="subtitle">{celebrate}</div>
+        </div>
+      )}
+      {panel === 'inventory' && <InventoryPanel onClose={() => setPanel(null)} />}
+      {panel === 'craft' && <CraftingPanel onClose={() => setPanel(null)} onToast={pushToast} />}
+      {panel === 'quests' && <QuestPanel onClose={() => setPanel(null)} />}
+      {panel === 'journal' && <JournalPanel onClose={() => setPanel(null)} onToast={pushToast} />}
+      {panel === 'map' && <MapPanel onClose={() => setPanel(null)} region={region} />}
+      {panel === 'settings' && <SettingsPanel onClose={() => setPanel(null)} onLogout={logout} />}
+      {panel === 'pause' && <PausePanel onClose={() => setPanel(null)} onOpen={(p) => setPanel(p)} onLogout={logout} />}
+      {panel === 'decorate' && <DecoratePanel onClose={() => setPanel(null)} region={region} onToast={pushToast} />}
+      {photo && <PhotoComposer src={photo} onClose={() => setPhoto(null)} onToast={pushToast} />}
+    </>
+  );
+}
+
+function currentTracker(): { title: string; step: string; counts?: string } | null {
+  for (const qid of MAIN_CHAIN_ORDER) {
+    const def = QUEST_MAP[qid];
+    const q = store.quests[qid];
+    if (q?.started && !q.done) {
+      const stepDef = def.steps[Math.min(q.step, def.steps.length - 1)];
+      const counts = Object.entries(q.counts ?? {})
+        .map(([item, n]) => `${item} ${n}/${stepDef.gather?.[item] ?? 0}`)
+        .join(' · ');
+      return { title: def.title, step: `${q.step + 1}/${def.steps.length} — ${stepDef.desc}`, counts: counts || undefined };
+    }
+    if (!q?.done) {
+      return { title: `Next: ${def.title}`, step: `Talk to ${questNpcName(qid)} to begin` };
+    }
+  }
+  for (const q of ALL_QUESTS) {
+    const state = store.quests[q.id];
+    if (state?.started && !state.done) {
+      const stepDef = q.steps[Math.min(state.step, q.steps.length - 1)];
+      return { title: q.title, step: stepDef.desc };
+    }
+  }
+  return { title: 'Our story continues…', step: 'Explore, craft, and make memories together.' };
+}
+
+function questNpcName(qid: string): string {
+  const def = QUEST_MAP[qid];
+  return def?.npc ? npcDisplay(def.npc) : 'the locals';
+}
+const NPC_NAMES: Record<string, string> = { mira: 'Mira', oldpine: 'Old Pine', glowl: 'Glowl', coral: 'Captain Coral', luna: 'Luna' };
+function npcDisplay(id: string): string {
+  return NPC_NAMES[id] ?? id;
+}
+
+function HudTop(props: {
+  worldName: string;
+  dot: string;
+  region: string;
+  onRegion: (r: string) => void;
+  onPanel: (p: PanelId) => void;
+  onPhoto: () => void;
+}) {
+  const offs = React.useRef<(() => void)[]>([]);
+  React.useEffect(() => {
+    offs.current.push(bus.on(EV.START_GAME, () => props.onRegion('garden')));
+    return () => offs.current.forEach((o) => o());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  void offs;
+  return (
+    <>
+      <div className="hud-top-left">
+        <span className="chip">
+          <span className={`connect-dot ${props.dot}`} />
+          {props.worldName || 'Evernest'}
+        </span>
+        <span className="chip">{regionName(props.region)}</span>
+      </div>
+      <div className="hud-top-right">
+        <button className="hud-icon" title="Decorate home (in the cottage)" onClick={() => props.onPanel('decorate')}><Icons.plant /></button>
+        <button className="hud-icon" title="Inventory (I)" onClick={() => props.onPanel('inventory')}><Icons.bag /></button>
+        <button className="hud-icon" title="Crafting (C)" onClick={() => props.onPanel('craft')}><Icons.hammer /></button>
+        <button className="hud-icon" title="Quests (Q)" onClick={() => props.onPanel('quests')}><Icons.book /></button>
+        <button className="hud-icon" title="Journal (J)" onClick={() => props.onPanel('journal')}><Icons.letter /></button>
+        <button className="hud-icon" title="World map (M)" onClick={() => props.onPanel('map')}><Icons.map /></button>
+        <button className="hud-icon" title="Take a photo" onClick={props.onPhoto}><Icons.camera /></button>
+        <button className="hud-icon" title="Pause (Esc)" onClick={() => props.onPanel('pause')}><Icons.pause /></button>
+      </div>
+    </>
+  );
+}
+
+const REGION_NAMES: Record<string, string> = {
+  garden: 'Our Garden', home: 'Our Cottage', forest: 'Whispering Forest',
+  valley: 'Mushroom Valley', seaside: 'Seaside Village', snow: 'Snowy Peaks',
+};
+function regionName(r: string): string {
+  return REGION_NAMES[r] ?? r;
+}
+
+function MenuLayer({ onPlay }: { onPlay: () => void }) {
+  return (
+    <div className="screen-center" style={{ paddingTop: 220 }}>
+      <div className="menu-card panel" style={{ marginTop: '26vh' }}>
+        <div className="title">Welcome to Evernest</div>
+        <div className="subtitle">A cozy world for two — explore, craft, and build a home together.</div>
+        <button className="btn" style={{ minWidth: 200 }} onClick={onPlay}>Play</button>
+        <div className="subtitle" style={{ fontSize: 11 }}>WASD / arrows to move · Shift to run · Space to jump · E to interact</div>
+      </div>
+    </div>
+  );
+}
