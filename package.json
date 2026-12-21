@@ -1,0 +1,22 @@
+{
+  "name": "evernest",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Evernest — a little world, made for two. Cozy 2D multiplayer adventure.",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace apps/server",
+    "build:game": "npm run build --workspace apps/game",
+    "start": "npm run start --workspace apps/server",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
