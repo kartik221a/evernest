@@ -116,21 +116,32 @@ export async function addMemory(entry: { kind: 'note' | 'photo'; title: string; 
 }
 
 // ---------------------------------------------------------------- diagnostics
-/** Detects whether the required tables exist (used to show the setup banner). */
-export async function probeTables(): Promise<{ ok: boolean; missing: string[] }> {
+export interface ProbeTablesResult {
+  ok: boolean;
+  /** Tables that truly do not exist yet. */
+  missing: string[];
+  /** Tables exist, but the anon/authenticated roles have no privileges (needs a GRANT fix). */
+  permissionIssue: boolean;
+}
+
+/** Detects whether the required tables exist and are reachable (drives the setup screen). */
+export async function probeTables(): Promise<ProbeTablesResult> {
   const needed = ['profiles', 'worlds', 'world_members', 'world_state', 'memories'];
   const missing: string[] = [];
+  let permissionIssue = false;
   for (const t of needed) {
     const { error } = await sb().from(t).select('*').limit(1);
-    if (error) {
-      const code = (error as { code?: string }).code ?? '';
-      if (code === '42P01' || code === 'PGRST205' || error.message.includes('does not exist') || error.message.includes('Not found')) {
-        missing.push(t);
-      } else if (error.message.toLowerCase().includes('permission') || code === '42501') {
-        // Table exists but no policy granted access — treat as missing policy setup.
-        missing.push(`${t} (RLS policy?)`);
-      }
+    if (!error) continue;
+    const code = (error as { code?: string }).code ?? '';
+    const msg = error.message.toLowerCase();
+    if (code === '42P01' || code === 'PGRST205' || msg.includes('does not exist') || msg.includes('not found')) {
+      missing.push(t);
+    } else if (code === '42501' || msg.includes('permission')) {
+      // The table exists but anon/authenticated were never granted privileges.
+      // This happens when tables are created from the SQL Editor on newer
+      // Supabase projects — the fix is a small GRANT script, not the full schema.
+      permissionIssue = true;
     }
   }
-  return { ok: missing.length === 0, missing };
+  return { ok: missing.length === 0 && !permissionIssue, missing, permissionIssue };
 }

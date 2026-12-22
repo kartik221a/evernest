@@ -281,4 +281,20 @@ create policy memories_delete on public.memories
     )
   );
 
+-- ---------------------------------------------------------------- privileges
+-- The SQL Editor runs as the `postgres` role; on newer Supabase projects the
+-- default privileges may not be attached to it, so grant the table privileges
+-- explicitly. This is safe because RLS above still restricts what each role
+-- can actually read and write.
+grant usage on schema public to anon, authenticated;
+
+grant all on all tables in schema public to anon, authenticated;
+grant all on all sequences in schema public to anon, authenticated;
+
+-- Make sure tables created in the future get privileges too.
+alter default privileges in schema public grant all on tables to anon, authenticated;
+alter default privileges in schema public grant all on sequences to anon, authenticated;
+
+notify pgrst, 'reload schema';
+
 -- Done. Restart the game client and press "Retry connection".
