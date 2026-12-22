@@ -42,7 +42,8 @@ if (fs.existsSync(gameDist)) {
     express.static(gameDist, {
       index: 'index.html',
       setHeaders: (res, filePath) => {
-        if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache');
+        if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-store');
+        else if (filePath.endsWith('version.json')) res.setHeader('Cache-Control', 'no-store');
         else res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       },
     }),
@@ -51,7 +52,7 @@ if (fs.existsSync(gameDist)) {
     if (req.path.startsWith('/matchmake') || req.path.startsWith('/api') || req.path.startsWith('/socket')) {
       return next();
     }
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'no-store');
     res.sendFile(path.join(gameDist, 'index.html'));
   });
   console.log(`[server] serving game client from ${gameDist}`);
