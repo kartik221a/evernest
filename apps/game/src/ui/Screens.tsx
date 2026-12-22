@@ -353,7 +353,9 @@ export function WorldHub({ onEnterWorld, onLogout }: { onEnterWorld: (worldId: s
     setBusy(true);
     setError(null);
     try {
-      setWorld(await api.joinWorld(code));
+      const joined = await api.joinWorld(code);
+      setWorld(joined);
+      setCode('');
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -376,6 +378,16 @@ export function WorldHub({ onEnterWorld, onLogout }: { onEnterWorld: (worldId: s
             <div className="chip" style={{ fontSize: 22, letterSpacing: 4, fontWeight: 800 }}>{world.invite_code}</div>
             <div className="subtitle" style={{ fontSize: 12 }}>Share this code with your partner so they can join.</div>
             <button className="btn" style={{ minWidth: 220 }} onClick={() => onEnterWorld(world.id)}>Enter our world</button>
+            <div className="subtitle" style={{ fontSize: 12, marginTop: 10 }}>— or move into your partner's nest —</div>
+            <input
+              className="field"
+              style={{ width: 280 }}
+              placeholder="Partner's invite code"
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              maxLength={8}
+            />
+            <button className="btn ghost" style={{ width: 280 }} disabled={busy || code.trim().length < 6} onClick={join}>Join with code</button>
           </>
         ) : (
           <>

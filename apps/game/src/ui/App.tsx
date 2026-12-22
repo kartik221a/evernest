@@ -95,7 +95,13 @@ export function App() {
         setDialog({ ...d, line: 0 });
       }),
       bus.on(EV.NEARBY_CHANGED, (p) => setPrompt(p)),
-      bus.on(EV.CONNECT_STATE, (s) => setConnectState(s)),
+      bus.on(EV.CONNECT_STATE, (s) => {
+        setConnectState(s);
+        if (s.state === 'error') {
+          if (s.detail) pushToast({ kind: 'error', text: s.detail });
+          setPhase((p) => (p === 'connecting' ? 'hub' : p));
+        }
+      }),
       bus.on(EV.QUEST_DONE, (m: { title: string }) => {
         setCelebrate(m.title);
         audio.sfx('chime');
@@ -135,14 +141,16 @@ export function App() {
 
   // ------------------------------------------------------------- actions
   const connectWorld = useCallback(async (worldId: string) => {
+    setConnectState({ state: 'idle' });
     setPhase('connecting');
     try {
       await gameClient.connect(worldId);
-    } catch (err) {
-      pushToast({ kind: 'error', text: `Could not reach the world: ${(err as Error).message}` });
+    } catch {
+      // The CONNECT_STATE error handler already showed a toast and bounced us
+      // out of the connecting screen; this just guarantees we end up on the hub.
       setPhase('hub');
     }
-  }, [pushToast]);
+  }, []);
 
   const enterWorld = useCallback(() => {
     bus.emit(EV.START_GAME, { region: 'garden' });

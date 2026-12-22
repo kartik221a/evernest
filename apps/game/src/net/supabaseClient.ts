@@ -74,7 +74,9 @@ export interface WorldRow {
 export async function fetchMyWorld(): Promise<WorldRow | null> {
   const s = await getSession();
   if (!s) return null;
-  const { data, error } = await sb().from('world_members').select('worlds(id,name,invite_code,owner_id)').eq('user_id', s.user.id).limit(1).maybeSingle();
+  // Prefer the most recently joined world — after joining a partner by invite
+  // code that world becomes "home" on the next visit (not the first row).
+  const { data, error } = await sb().from('world_members').select('worlds(id,name,invite_code,owner_id)').eq('user_id', s.user.id).order('joined_at', { ascending: false }).limit(1).maybeSingle();
   if (error || !data) return null;
   const row = data as unknown as { worlds: WorldRow | WorldRow[] };
   return Array.isArray(row.worlds) ? (row.worlds[0] ?? null) : row.worlds;
