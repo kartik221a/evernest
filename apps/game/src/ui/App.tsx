@@ -140,6 +140,7 @@ export function App() {
       if (k === 'escape') setPanel((p) => (p ? null : 'pause'));
       if (k === 'i') setPanel((p) => (p === 'inventory' ? null : 'inventory'));
       if (k === 'c') setPanel((p) => (p === 'craft' ? null : 'craft'));
+      if (k === 'q') setPanel((p) => (p === 'quests' ? null : 'quests'));
       if (k === 'j') setPanel((p) => (p === 'journal' ? null : 'journal'));
       if (k === 'm') setPanel((p) => (p === 'map' ? null : 'map'));
     };
@@ -406,6 +407,13 @@ function HudTop(props: {
       <div className="hud-top-right">
         <MiniMap region={props.region} onOpen={() => props.onPanel('map')} />
         <div className="hud-icons-row">
+          <button className="hud-icon" title="How to play — the game guide" onClick={() => window.open('/how-to-play', '_blank', 'noopener')}>
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle cx="10" cy="10" r="8.4" stroke="currentColor" strokeWidth="1.6" />
+              <path d="M7.6 7.6a2.4 2.4 0 1 1 3.3 2.2c-.7.3-.9.7-.9 1.4v.4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              <circle cx="10" cy="14.6" r="1" fill="currentColor" />
+            </svg>
+          </button>
           <button className="hud-icon" title="Decorate home (in the cottage)" onClick={() => props.onPanel('decorate')}><Icons.plant /></button>
           <button className="hud-icon" title="Inventory (I)" onClick={() => props.onPanel('inventory')}><Icons.bag /></button>
           <button className="hud-icon" title="Crafting (C)" onClick={() => props.onPanel('craft')}><Icons.hammer /></button>
@@ -513,8 +521,24 @@ function MenuLayer({ onPlay }: { onPlay: () => void }) {
         <div className="title">Welcome to Evernest</div>
         <div className="subtitle">A cozy world for two — explore, craft, and build a home together.</div>
         <button className="btn" style={{ minWidth: 200 }} onClick={onPlay}>Play</button>
+        <div className="menu-links">
+          <a className="link-btn" href="/how-to-play" target="_blank" rel="noreferrer">How to play — the full game guide</a>
+        </div>
         <div className="subtitle" style={{ fontSize: 11 }}>WASD / arrows to move · Shift to run · Space to jump · E to interact</div>
+        <div className="build-stamp">cozy full build · {buildStamp()}</div>
       </div>
     </div>
   );
 }
+
+// Human-readable build date from the vite-injected timestamp — a quick visual
+// proof of freshness when someone wonders whether they are seeing the new build.
+function buildStamp(): string {
+  try {
+    return new Date(__APP_BUILD__).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  } catch {
+    return 'dev';
+  }
+}
+
+export { buildStamp };
