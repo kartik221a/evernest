@@ -40,7 +40,7 @@ let toastId = 0;
 
 export function App() {
   const [phase, setPhase] = useState<Phase>('boot');
-  const [setupInfo, setSetupInfo] = useState<{ missing: string[] } | null>(null);
+  const [setupInfo, setSetupInfo] = useState<{ missing: string[]; permissionIssue: boolean } | null>(null);
   const [hasSession, setHasSession] = useState(false);
   const [panel, setPanel] = useState<PanelId>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -66,7 +66,7 @@ export function App() {
     void (async () => {
       const probe = await api.probeTables();
       if (!probe.ok) {
-        setSetupInfo({ missing: probe.missing });
+        setSetupInfo({ missing: probe.missing, permissionIssue: probe.permissionIssue });
         setPhase('setup');
         return;
       }
@@ -165,7 +165,7 @@ export function App() {
   }
 
   if (phase === 'setup') {
-    return <SetupScreen missing={setupInfo?.missing ?? []} onRetry={() => window.location.reload()} />;
+    return <SetupScreen missing={setupInfo?.missing ?? []} permissionIssue={setupInfo?.permissionIssue ?? false} onRetry={() => window.location.reload()} />;
   }
 
   if (phase === 'menu') {

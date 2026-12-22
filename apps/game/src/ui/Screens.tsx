@@ -4,21 +4,67 @@ import { store } from '../net/gameClient.js';
 import { audio } from '../audio/engine.js';
 import { Icons } from './Icons.js';
 import type { PlayerAppearance } from '@evernest/shared';
+// Single source of truth: the full schema lives in the repo's migration file and
+// is bundled into the client so the "Copy" button always works on a static host.
+import setupSql from '../../../../supabase/migrations/001_init.sql?raw';
 
-// ---------------------------------------------------------------- setup banner
-export function SetupScreen({ missing, onRetry }: { missing: string[]; onRetry: () => void }) {
+const GRANTS_SQL = `-- Evernest — permissions fix (run this whole file in the Supabase SQL Editor)
+--
+-- Your tables already exist, but the anon/authenticated roles have no table
+-- privileges (this happens when tables are created from the SQL Editor on
+-- newer Supabase projects). This small script grants them. Safe to re-run.
+
+grant usage on schema public to anon, authenticated;
+
+grant all on all tables in schema public to anon, authenticated;
+grant all on all sequences in schema public to anon, authenticated;
+
+-- future tables get privileges too
+alter default privileges in schema public grant all on tables to anon, authenticated;
+alter default privileges in schema public grant all on sequences to anon, authenticated;
+
+notify pgrst, 'reload schema';
+`;
+
+export function SetupScreen({ missing, permissionIssue, onRetry }: { missing: string[]; permissionIssue: boolean; onRetry: () => void }) {
   const [copied, setCopied] = useState(false);
   const copySql = async () => {
+    const sql = permissionIssue ? GRANTS_SQL : setupSql;
     try {
-      const res = await fetch('/api/setup.sql');
-      const sql = await res.text();
       await navigator.clipboard.writeText(sql);
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
     } catch {
-      window.open('/api/setup.sql', '_blank');
+      // Clipboard unavailable — fall back to opening the SQL as a text file.
+      const url = URL.createObjectURL(new Blob([sql], { type: 'text/plain' }));
+      window.open(url, '_blank');
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
     }
   };
+  if (permissionIssue) {
+    return (
+      <div className="screen-center">
+        <div className="panel" style={{ padding: 28, maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="title">Almost there — permissions fix</div>
+          <div className="subtitle">
+            Good news: your tables <b>already exist</b>. Supabase just hasn't granted the
+            <b> anon</b> / <b>authenticated</b> roles access to them yet — this happens when
+            tables are created from the SQL Editor. That is why the game still shows this screen.
+          </div>
+          <ol style={{ fontSize: 14, lineHeight: 1.7, paddingLeft: 20, color: '#e8dcc8' }}>
+            <li>Open your Supabase dashboard → <b>SQL Editor</b></li>
+            <li>Copy the small <b>permissions fix SQL</b> below and paste it there</li>
+            <li>Press <b>Run</b>, then come back and retry</li>
+          </ol>
+          <button className="btn" onClick={copySql}>{copied ? 'Copied!' : 'Copy permissions fix SQL'}</button>
+          <button className="btn ghost" onClick={onRetry}>Retry connection</button>
+          <div className="subtitle" style={{ fontSize: 11 }}>
+            The same script is also at <code>supabase/migrations/002_grants.sql</code> in the repository.
+          </div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="screen-center">
       <div className="panel" style={{ padding: 28, maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 14 }}>
