@@ -374,8 +374,15 @@ export function WorldHub({ onEnterWorld, onLogout }: { onEnterWorld: (worldId: s
     setBusy(true);
     setError(null);
     try {
-      choose(await api.joinWorld(code));
+      const joined = await api.joinWorld(code);
+      choose(joined);
       setCode('');
+      // Go STRAIGHT into the world. Previously a successful code join landed
+      // back on the hub with another button to find, which read as "it didn't
+      // join" — especially since the old screen showed no confirmation at all.
+      // If connecting fails, the connect-state error handler shows the reason
+      // and bounces back to this hub with the joined world still selected.
+      onEnterWorld(joined.id);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -407,7 +414,7 @@ export function WorldHub({ onEnterWorld, onLogout }: { onEnterWorld: (worldId: s
               onChange={(e) => setCode(e.target.value.toUpperCase())}
               maxLength={8}
             />
-            <button className="btn ghost" style={{ width: 280 }} disabled={busy || code.trim().length < 6} onClick={join}>Join with code</button>
+            <button className="btn ghost" style={{ width: 280 }} disabled={busy || code.trim().length < 6} onClick={join}>{busy ? 'Moving in…' : 'Join with code'}</button>
           </>
         ) : (
           <>
@@ -415,7 +422,7 @@ export function WorldHub({ onEnterWorld, onLogout }: { onEnterWorld: (worldId: s
             <button className="btn" style={{ width: 280 }} disabled={busy} onClick={create}>Create our world</button>
             <div className="subtitle">— or join with a code —</div>
             <input className="field" style={{ width: 280 }} placeholder="Invite code" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} maxLength={8} />
-            <button className="btn ghost" style={{ width: 280 }} disabled={busy || code.length < 6} onClick={join}>Join with code</button>
+            <button className="btn ghost" style={{ width: 280 }} disabled={busy || code.length < 6} onClick={join}>{busy ? 'Moving in…' : 'Join with code'}</button>
           </>
         )}
         {error && <div className="error-text">{error}</div>}
