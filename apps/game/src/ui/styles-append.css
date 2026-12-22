@@ -1,7 +1,0 @@
-.update-banner {
-  position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
-  z-index: 60; display: flex; align-items: center; gap: 10px;
-  background: rgba(30, 20, 38, 0.92); border: 1px solid rgba(255, 214, 165, 0.35);
-  border-radius: 999px; padding: 8px 14px; font-size: 13px; color: #ffe6b0;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
-}
