@@ -38,6 +38,15 @@ app.get('/api/health', (_req, res) => {
 
 // Serve the built game client when it exists (single-service deployment).
 if (fs.existsSync(gameDist)) {
+  // The illustrated "How to Play" guide lives in the client's public/ folder.
+  // Serve it explicitly (no trailing-slash redirect games) with no-store so the
+  // guide itself always shows the latest copy.
+  const guidePath = path.join(gameDist, 'how-to-play', 'index.html');
+  app.get(['/how-to-play', '/how-to-play/'], (_req, res, next) => {
+    if (!fs.existsSync(guidePath)) return next();
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(guidePath);
+  });
   app.use(
     express.static(gameDist, {
       index: 'index.html',
