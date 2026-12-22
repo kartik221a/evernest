@@ -133,17 +133,58 @@ begin
   if auth.uid() is null then
     raise exception 'Authentication required';
   end if;
-  select id, name into wid, wname
-    from public.worlds
-    where invite_code = upper(trim(p_invite_code));
+  select w.id, w.name into wid, wname
+    from public.worlds w
+    where w.invite_code = upper(trim(p_invite_code))
+    limit 1;
   if wid is null then
     raise exception 'Invalid invite code';
   end if;
-  insert into public.world_members (world_id, user_id)
-    values (wid, auth.uid())
-    on conflict (world_id, user_id) do nothing;
+  -- NOTE: do not name "world_id" in the conflict target — the RETURNS TABLE
+  -- output parameter of the same name makes that reference ambiguous (42702).
+  -- Column order of world_members is (world_id, user_id, role).
+  insert into public.world_members
+    select wid, auth.uid(), 'member'
+    on conflict do nothing;
   return query select wid, wname;
 end $$;
+
+-- ---------------------------------------------------------------- helpers
+-- Membership/ownership checks used by the RLS policies below. SECURITY DEFINER
+-- lets the inner lookup bypass RLS, which keeps policies on world_members from
+-- recursing into themselves (42P17 "infinite recursion detected in policy").
+create or replace function public.is_world_member(w uuid)
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select exists (
+    select 1 from public.world_members m
+    where m.world_id = w
+      and m.user_id = auth.uid()
+  );
+$$;
+
+create or replace function public.is_world_owner(w uuid)
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select exists (
+    select 1 from public.worlds x
+    where x.id = w
+      and x.owner_id = auth.uid()
+  );
+$$;
+
+revoke all on function public.is_world_member(uuid) from public, anon;
+revoke all on function public.is_world_owner(uuid) from public, anon;
+grant execute on function public.is_world_member(uuid) to authenticated;
+grant execute on function public.is_world_owner(uuid) to authenticated;
 
 -- ---------------------------------------------------------------- RLS
 alter table public.profiles     enable row level security;
@@ -159,126 +200,85 @@ create policy profiles_select on public.profiles
 
 drop policy if exists profiles_insert on public.profiles;
 create policy profiles_insert on public.profiles
-  for insert to authenticated with check (auth.uid() = id);
+  for insert to authenticated with check (auth.uid() = profiles.id);
 
 drop policy if exists profiles_update on public.profiles;
 create policy profiles_update on public.profiles
-  for update to authenticated using (auth.uid() = id) with check (auth.uid() = id);
+  for update to authenticated
+  using (auth.uid() = profiles.id)
+  with check (auth.uid() = profiles.id);
 
 -- worlds: visible to members only
 drop policy if exists worlds_select on public.worlds;
 create policy worlds_select on public.worlds
-  for select to authenticated using (
-    exists (
-      select 1 from public.world_members wm
-      where wm.world_id = id and wm.user_id = auth.uid()
-    )
-  );
+  for select to authenticated
+  using (public.is_world_member(worlds.id));
 
 drop policy if exists worlds_insert on public.worlds;
 create policy worlds_insert on public.worlds
-  for insert to authenticated with check (auth.uid() = owner_id);
+  for insert to authenticated with check (auth.uid() = worlds.owner_id);
 
 drop policy if exists worlds_update on public.worlds;
 create policy worlds_update on public.worlds
   for update to authenticated
-  using (exists (
-    select 1 from public.world_members wm
-    where wm.world_id = id and wm.user_id = auth.uid()
-  ))
-  with check (exists (
-    select 1 from public.world_members wm
-    where wm.world_id = id and wm.user_id = auth.uid()
-  ));
+  using (public.is_world_member(worlds.id))
+  with check (public.is_world_member(worlds.id));
 
 drop policy if exists worlds_delete on public.worlds;
 create policy worlds_delete on public.worlds
-  for delete to authenticated using (auth.uid() = owner_id);
+  for delete to authenticated
+  using (public.is_world_owner(worlds.id));
 
 -- world_members: members can see co-members; joins happen via join_world RPC
+-- (the policy must NOT query world_members itself — that recursed infinitely)
 drop policy if exists world_members_select on public.world_members;
 create policy world_members_select on public.world_members
-  for select to authenticated using (
-    exists (
-      select 1 from public.world_members wm2
-      where wm2.world_id = world_id and wm2.user_id = auth.uid()
-    )
-  );
+  for select to authenticated
+  using (public.is_world_member(world_members.world_id));
 
 drop policy if exists world_members_delete on public.world_members;
 create policy world_members_delete on public.world_members
   for delete to authenticated using (
-    auth.uid() = user_id
-    or exists (
-      select 1 from public.worlds w
-      where w.id = world_id and w.owner_id = auth.uid()
-    )
+    auth.uid() = world_members.user_id
+    or public.is_world_owner(world_members.world_id)
   );
 
 -- world_state: world members read/write shared state
 drop policy if exists world_state_select on public.world_state;
 create policy world_state_select on public.world_state
-  for select to authenticated using (
-    exists (
-      select 1 from public.world_members wm
-      where wm.world_id = world_id and wm.user_id = auth.uid()
-    )
-  );
+  for select to authenticated
+  using (public.is_world_member(world_state.world_id));
 
 drop policy if exists world_state_insert on public.world_state;
 create policy world_state_insert on public.world_state
   for insert to authenticated with check (
-    exists (
-      select 1 from public.world_members wm
-      where wm.world_id = world_id and wm.user_id = auth.uid()
-    )
+    public.is_world_member(world_state.world_id)
   );
 
 drop policy if exists world_state_update on public.world_state;
 create policy world_state_update on public.world_state
   for update to authenticated
-  using (
-    exists (
-      select 1 from public.world_members wm
-      where wm.world_id = world_id and wm.user_id = auth.uid()
-    )
-  )
-  with check (
-    exists (
-      select 1 from public.world_members wm
-      where wm.world_id = world_id and wm.user_id = auth.uid()
-    )
-  );
+  using (public.is_world_member(world_state.world_id))
+  with check (public.is_world_member(world_state.world_id));
 
 -- memories: shared journal, authored by members
 drop policy if exists memories_select on public.memories;
 create policy memories_select on public.memories
-  for select to authenticated using (
-    exists (
-      select 1 from public.world_members wm
-      where wm.world_id = world_id and wm.user_id = auth.uid()
-    )
-  );
+  for select to authenticated
+  using (public.is_world_member(memories.world_id));
 
 drop policy if exists memories_insert on public.memories;
 create policy memories_insert on public.memories
   for insert to authenticated with check (
-    auth.uid() = author_id
-    and exists (
-      select 1 from public.world_members wm
-      where wm.world_id = world_id and wm.user_id = auth.uid()
-    )
+    auth.uid() = memories.author_id
+    and public.is_world_member(memories.world_id)
   );
 
 drop policy if exists memories_delete on public.memories;
 create policy memories_delete on public.memories
   for delete to authenticated using (
-    auth.uid() = author_id
-    or exists (
-      select 1 from public.worlds w
-      join public.world_members wm on wm.world_id = w.id and wm.user_id = auth.uid()
-      where w.id = world_id and w.owner_id = auth.uid()
-    )
+    auth.uid() = memories.author_id
+    or public.is_world_owner(memories.world_id)
   );
 
 -- ---------------------------------------------------------------- privileges
