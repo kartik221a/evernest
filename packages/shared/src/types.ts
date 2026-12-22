@@ -113,13 +113,25 @@ export interface HomeLayout {
   styles: Record<string, RoomStyle>;
 }
 
+export interface WorldFlags {
+  /** Forest bridge puzzle: true once both levers have been thrown. */
+  bridgeOpen?: boolean;
+  /** Hidden clearing treasure chest looted. */
+  chestTaken?: boolean;
+  /** Blossoms planted in the co-op garden bed (blooms at 2). */
+  gardenPlants?: number;
+}
+
 export interface WorldSnapshot {
   inventory: Record<string, number>;
+  /** Per-player inventories keyed by Supabase user id. */
+  personal: Record<string, Record<string, number>>;
   home: HomeLayout;
   quests: Record<string, QuestProgressData>;
   regions: RegionId[];
   discoveries: string[];
   memories: MemoryEntry[];
+  flags: WorldFlags;
   updatedAt: number;
 }
 

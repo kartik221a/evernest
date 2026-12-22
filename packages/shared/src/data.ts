@@ -129,12 +129,15 @@ export const NPC_MAP: Record<string, NpcDef> = Object.fromEntries(NPCS.map((n) =
 export const HARVEST_NODES: HarvestNodeDef[] = [
   // forest
   { id: 'f_tree_1', region: 'forest', item: 'wood', respawnSec: 25, x: 340 },
-  { id: 'f_tree_2', region: 'forest', item: 'wood', respawnSec: 25, x: 820 },
+  { id: 'f_tree_2', region: 'forest', item: 'wood', respawnSec: 25, x: 790 },
   { id: 'f_bush_1', region: 'forest', item: 'blossom', respawnSec: 20, x: 480 },
-  { id: 'f_bush_2', region: 'forest', item: 'blossom', respawnSec: 20, x: 940 },
+  { id: 'f_bush_2', region: 'forest', item: 'blossom', respawnSec: 20, x: 840 },
   { id: 'f_herb_1', region: 'forest', item: 'herb', respawnSec: 22, x: 260 },
   { id: 'f_herb_2', region: 'forest', item: 'herb', respawnSec: 22, x: 700 },
   { id: 'f_rock_1', region: 'forest', item: 'stone', respawnSec: 30, x: 580 },
+  { id: 'f_flower_3', region: 'forest', item: 'blossom', respawnSec: 26, x: 1180 },
+  { id: 'f_herb_3', region: 'forest', item: 'herb', respawnSec: 26, x: 1300 },
+  { id: 'f_tree_3', region: 'forest', item: 'wood', respawnSec: 28, x: 1240 },
   // valley
   { id: 'v_glow_1', region: 'valley', item: 'glowcap', respawnSec: 25, x: 380 },
   { id: 'v_glow_2', region: 'valley', item: 'glowcap', respawnSec: 25, x: 760 },
@@ -251,6 +254,19 @@ export const SIDE_QUESTS: QuestDef[] = [
     summary: 'Take a photograph together and keep it in the journal.',
     steps: [{ desc: 'Take a photo together (use Photo near your partner)', interact: 'photo', withPartner: true }],
     rewardUnlocks: ['r_paint_sunset'],
+  },
+  {
+    id: 'q_side_bridge', title: 'Side — The Secret Across the Stream', npc: 'oldpine', region: 'forest',
+    summary: 'Two old levers guard a bridge over the stream. Throw them together to reach the hidden clearing.',
+    steps: [{ desc: 'Open the forest bridge (pull both levers — one each, or wish alone)', interact: 'forest_bridge' }],
+    rewardItems: ['cat_statue'],
+  },
+  {
+    id: 'q_side_garden', title: 'Side — Two Gardeners', npc: 'mira', region: 'garden',
+    summary: 'The bed by the picnic spot grows best when you plant it together.',
+    steps: [{ desc: 'Plant the garden bed together (2 blossoms, one each — or wish alone)', interact: 'garden_bed' }],
+    rewardItems: ['blossom_vase'],
+    rewardUnlocks: ['r_watering_can'],
   },
 ];
 export const ALL_QUESTS = [...QUESTS, ...SIDE_QUESTS];
