@@ -43,6 +43,12 @@
 - Procedural generative music + region ambience + SFX (Web Audio, no assets)
 - Reference-style UI: cream paper panels, purple accent buttons, item icons drawn on canvas, round minimap, illustrated adventure map with travel pins
 
+### Guide & version visibility (this iteration)
+- **"How to Play" game guide at `/how-to-play`** — standalone illustrated page in the reference art style (cream paper cards, purple accents): getting started, controls table, gathering per region, personal vs shared pouches, crafting, decorating, quests & NPCs, co-op activities, day/night, persistence, troubleshooting (stale cache, invite codes, server wake-up)
+- Guide is reachable from the menu screen, the world hub, and a "?" HUD button (opens in a new tab); served with `no-store` on Render and `cleanUrls` on Vercel
+- Visible **build stamp** on the menu screen and world hub ("cozy full build · <date>") so anyone can instantly verify they are on the latest build
+- New keyboard shortcut: **Q** opens the quest journal (matches the HUD tooltip)
+
 ## Currently being developed
 - Nothing in flight — this iteration is complete.
 
