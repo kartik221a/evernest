@@ -7,6 +7,7 @@ import type { PlayerAppearance } from '@evernest/shared';
 // Single source of truth: the full schema lives in the repo's migration file and
 // is bundled into the client so the "Copy" button always works on a static host.
 import setupSql from '../../../../supabase/migrations/001_init.sql?raw';
+import policyFixSql from '../../../../supabase/migrations/002_fix_rls_and_rpcs.sql?raw';
 
 const GRANTS_SQL = `-- Evernest — permissions fix (run this whole file in the Supabase SQL Editor)
 --
@@ -26,10 +27,10 @@ alter default privileges in schema public grant all on sequences to anon, authen
 notify pgrst, 'reload schema';
 `;
 
-export function SetupScreen({ missing, permissionIssue, onRetry }: { missing: string[]; permissionIssue: boolean; onRetry: () => void }) {
+export function SetupScreen({ missing, permissionIssue, policyIssue, onRetry }: { missing: string[]; permissionIssue: boolean; policyIssue: boolean; onRetry: () => void }) {
   const [copied, setCopied] = useState(false);
   const copySql = async () => {
-    const sql = permissionIssue ? GRANTS_SQL : setupSql;
+    const sql = policyIssue ? policyFixSql : permissionIssue ? GRANTS_SQL : setupSql;
     try {
       await navigator.clipboard.writeText(sql);
       setCopied(true);
@@ -41,6 +42,34 @@ export function SetupScreen({ missing, permissionIssue, onRetry }: { missing: st
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     }
   };
+  if (policyIssue) {
+    return (
+      <div className="screen-center">
+        <div className="panel" style={{ padding: 28, maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="title">One tiny database fix</div>
+          <div className="subtitle">
+            Your tables and your data are <b>all fine</b> — this is not a setup problem.
+            Two security rules in the database are buggy: one loops forever
+            (<i>infinite recursion detected in policy</i>) and one collides with a
+            function output name (<i>column reference world_id is ambiguous</i>). That is
+            exactly why running the schema SQL again never helped — and why the world
+            would not load. The small fix below replaces those two rules in seconds; your
+            world and all progress stay untouched.
+          </div>
+          <ol style={{ fontSize: 14, lineHeight: 1.7, paddingLeft: 20, color: '#e8dcc8' }}>
+            <li>Open your Supabase dashboard → <b>SQL Editor</b></li>
+            <li>Copy the small <b>policy fix SQL</b> below and paste it there</li>
+            <li>Press <b>Run</b>, then come back and press <b>Retry connection</b></li>
+          </ol>
+          <button className="btn" onClick={copySql}>{copied ? 'Copied!' : 'Copy policy fix SQL'}</button>
+          <button className="btn ghost" onClick={onRetry}>Retry connection</button>
+          <div className="subtitle" style={{ fontSize: 11 }}>
+            The same script is also at <code>supabase/migrations/002_fix_rls_and_rpcs.sql</code> in the repository.
+          </div>
+        </div>
+      </div>
+    );
+  }
   if (permissionIssue) {
     return (
       <div className="screen-center">
