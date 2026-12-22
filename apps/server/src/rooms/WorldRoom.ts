@@ -1,33 +1,40 @@
 import { Room, Client, ServerError } from '@colyseus/core';
 import {
   HARVEST_NODES, QUEST_MAP, RECIPE_MAP, FURNITURE_MAP, ROOM_STYLES, NPC_MAP,
-  type RegionId, type HomeLayout, type QuestProgressData,
+  type RegionId, type HomeLayout, type QuestProgressData, type WorldFlags,
 } from '@evernest/shared';
 import { RoomState, PlayerState, type SessionMeta } from './state.js';
 import { userClient, verifyToken, fetchProfile, ensureProfile, fetchWorldStateRow, persistWorldState } from '../supabase.js';
 
 export interface WorldData {
   inventory: Record<string, number>;
+  /** Personal (per-player) inventories keyed by Supabase user id. */
+  personal: Record<string, Record<string, number>>;
   home: HomeLayout;
   quests: Record<string, QuestProgressData>;
   regions: RegionId[];
   discoveries: string[];
   unlocks: string[];
+  flags: WorldFlags;
 }
 
 const MAIN_CHAIN: string[] = ['q_welcome', 'q_first_home', 'q_forest', 'q_valley', 'q_seaside', 'q_snow'];
 const INITIAL_REGIONS: RegionId[] = ['garden', 'home', 'forest'];
 const SOLO_WISH_MS = 10_000;
 const SWITCH_WINDOW_MS = 8_000;
+const LEVER_WINDOW_MS = 12_000;
+const GARDEN_BLOOM_AT = 2;
 
 function freshWorld(): WorldData {
   return {
     inventory: {},
+    personal: {},
     home: { rooms: {}, styles: {} },
     quests: {},
     regions: [...INITIAL_REGIONS],
     discoveries: [],
     unlocks: [],
+    flags: {},
   };
 }
 
@@ -43,6 +50,7 @@ export class WorldRoom extends Room<RoomState, AuthData> {
   private worlds = new Map<string, WorldData>();
   private nodeRespawn = new Map<string, Map<string, number>>();
   private valleyPresses = new Map<string, number>();
+  private leverPresses = new Map<string, { left: number; right: number }>();
   private soloWish = new Map<string, NodeJS.Timeout>();
 
   onCreate(options: { worldId?: string } = {}) {
@@ -102,11 +110,13 @@ export class WorldRoom extends Room<RoomState, AuthData> {
       const stored = (row?.data ?? {}) as Partial<WorldData>;
       const merged = freshWorld();
       if (stored.inventory) merged.inventory = stored.inventory;
+      if (stored.personal) merged.personal = stored.personal;
       if (stored.home) merged.home = stored.home;
       if (stored.quests) merged.quests = stored.quests;
       if (stored.regions) merged.regions = stored.regions;
       if (stored.discoveries) merged.discoveries = stored.discoveries;
       if (stored.unlocks) merged.unlocks = stored.unlocks;
+      if (stored.flags) merged.flags = stored.flags;
       this.worlds.set(worldId, merged);
     }
 
@@ -137,6 +147,9 @@ export class WorldRoom extends Room<RoomState, AuthData> {
       serverTime: Date.now(),
     });
 
+    // Private line: only this client's personal inventory.
+    client.send('personal', { personal: this.data(worldId).personal[auth.userId] ?? {} });
+
     this.broadcast('player_joined', {
       sessionId: client.sessionId,
       name: state.name,
@@ -152,6 +165,7 @@ export class WorldRoom extends Room<RoomState, AuthData> {
     if (t) clearTimeout(t);
     this.soloWish.delete(client.sessionId);
     this.valleyPresses.delete(client.sessionId);
+    this.leverPresses.delete(client.sessionId);
     this.state.players.delete(client.sessionId);
     this.broadcast('player_left', { sessionId: client.sessionId });
   }
@@ -248,6 +262,69 @@ export class WorldRoom extends Room<RoomState, AuthData> {
     }
   }
 
+  // ------------------------------------------------- personal / shared storage
+  /** Where the player keeps their own things. */
+  private pouch(worldId: string, userId: string): Record<string, number> {
+    const w = this.data(worldId);
+    w.personal[userId] = w.personal[userId] ?? {};
+    return w.personal[userId];
+  }
+
+  /** True when mine+shared covers every cost entry. */
+  private canAfford(worldId: string, userId: string, cost: Record<string, number>): boolean {
+    const mine = this.pouch(worldId, userId);
+    const shared = this.data(worldId).inventory;
+    return Object.entries(cost).every(([item, need]) => (mine[item] ?? 0) + (shared[item] ?? 0) >= need);
+  }
+
+  /** Deducts a cost personal-first, then from shared storage. Assumes canAfford. */
+  private takeItems(worldId: string, userId: string, cost: Record<string, number>): void {
+    const mine = this.pouch(worldId, userId);
+    const shared = this.data(worldId).inventory;
+    for (const [item, need] of Object.entries(cost)) {
+      let left = need;
+      const fromMine = Math.min(mine[item] ?? 0, left);
+      if (fromMine > 0) {
+        mine[item] -= fromMine;
+        if (mine[item] <= 0) delete mine[item];
+        left -= fromMine;
+      }
+      if (left > 0) {
+        shared[item] = (shared[item] ?? 0) - left;
+        if (shared[item] <= 0) delete shared[item];
+      }
+    }
+  }
+
+  private broadcastPersonal(worldId: string): void {
+    const w = this.data(worldId);
+    for (const client of this.clients) {
+      const meta = this.meta.get(client.sessionId);
+      if (meta) client.send('personal', { personal: w.personal[meta.userId] ?? {} });
+    }
+  }
+
+  /** The other member of this world (may be offline). */
+  private async partnerUserId(worldId: string, userId: string, token: string): Promise<string | null> {
+    const online = [...this.state.players.values()].find((p) => p.userId && p.userId !== userId)?.userId;
+    if (online) return online;
+    try {
+      const { data } = await userClient(token)
+        .from('world_members')
+        .select('user_id')
+        .eq('world_id', worldId)
+        .neq('user_id', userId)
+        .limit(1);
+      return data?.[0]?.user_id ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private broadcastFlags(worldId: string): void {
+    this.broadcast('flags', { flags: this.data(worldId).flags });
+  }
+
   private tryCompleteInteract(worldId: string, kind: string, token: string) {
     for (const { qid, def } of this.activeQuests(worldId)) {
       const step = def.steps[this.data(worldId).quests[qid].step];
@@ -323,11 +400,13 @@ export class WorldRoom extends Room<RoomState, AuthData> {
         if (w.inventory['basket'] > 0) qty += 1;
         if (def.item === 'blossom' && def.region === 'garden' && w.inventory['watering_can'] > 0) qty += 1;
 
-        w.inventory[def.item] = (w.inventory[def.item] ?? 0) + qty;
+        // Gathered materials go to the gatherer's personal pouch.
+        const pouch = this.pouch(worldId, meta.userId);
+        pouch[def.item] = (pouch[def.item] ?? 0) + qty;
         respawn.set(nodeId, now + def.respawnSec * 1000);
 
         this.broadcast('node', { nodeId, nextAt, by: client.sessionId, item: def.item, qty });
-        this.broadcast('inv', { inventory: w.inventory });
+        client.send('personal', { personal: pouch });
         this.creditGather(worldId, def.item, qty, token);
         void this.persist(worldId, token);
         break;
@@ -346,17 +425,18 @@ export class WorldRoom extends Room<RoomState, AuthData> {
         if (recipe.unlockedBy && !w.unlocks.includes(recipe.unlockedBy)) {
           return this.toast(client, 'This recipe is still a mystery. Keep adventuring!');
         }
-        for (const [item, need] of Object.entries(recipe.cost)) {
-          if ((w.inventory[item] ?? 0) < need) {
-            return this.toast(client, `Not enough ${item}.`);
-          }
+        if (!this.canAfford(worldId, meta.userId, recipe.cost)) {
+          const missing = Object.entries(recipe.cost)
+            .filter(([item, need]) => (this.pouch(worldId, meta.userId)[item] ?? 0) + (w.inventory[item] ?? 0) < need)
+            .map(([item]) => item);
+          return this.toast(client, `Not enough ${missing.map((m) => m.replace(/_/g, ' ')).join(', ')}.`);
         }
-        for (const [item, need] of Object.entries(recipe.cost)) {
-          w.inventory[item] -= need;
-          if (w.inventory[item] <= 0) delete w.inventory[item];
-        }
-        w.inventory[result] = (w.inventory[result] ?? 0) + (recipe.count ?? 1);
+        this.takeItems(worldId, meta.userId, recipe.cost);
+        // Crafted things belong to the maker (they can gift them later).
+        const mine = this.pouch(worldId, meta.userId);
+        mine[result] = (mine[result] ?? 0) + (recipe.count ?? 1);
         this.broadcast('inv', { inventory: w.inventory });
+        client.send('personal', { personal: mine });
         this.toast(client, `Crafted ${result.replace(/_/g, ' ')}!`, 'success');
         for (const { qid, def } of this.activeQuests(worldId)) {
           const step = def.steps[w.quests[qid].step];
@@ -373,10 +453,11 @@ export class WorldRoom extends Room<RoomState, AuthData> {
         if (op === 'place') {
           const itemId = String(payload.itemId ?? '');
           if (!FURNITURE_MAP[itemId]) return this.toast(client, 'Unknown furniture.');
-          if (!(w.inventory[itemId] > 0)) return this.toast(client, `You don't have a ${itemId.replace(/_/g, ' ')}.`);
+          if (!this.canAfford(worldId, meta.userId, { [itemId]: 1 })) {
+            return this.toast(client, `You don't have a ${itemId.replace(/_/g, ' ')}.`);
+          }
           const room = String(payload.room ?? 'living');
-          w.inventory[itemId] -= 1;
-          if (w.inventory[itemId] <= 0) delete w.inventory[itemId];
+          this.takeItems(worldId, meta.userId, { [itemId]: 1 });
           home.rooms[room] = home.rooms[room] ?? [];
           home.rooms[room].push({
             uid: crypto.randomUUID(),
@@ -415,7 +496,9 @@ export class WorldRoom extends Room<RoomState, AuthData> {
             const idx = list.findIndex((x) => x.uid === uid);
             if (idx >= 0) {
               const [f] = list.splice(idx, 1);
-              w.inventory[f.itemId] = (w.inventory[f.itemId] ?? 0) + 1;
+              const mine = this.pouch(worldId, meta.userId);
+              mine[f.itemId] = (mine[f.itemId] ?? 0) + 1;
+              client.send('personal', { personal: mine });
               break;
             }
           }
@@ -423,6 +506,7 @@ export class WorldRoom extends Room<RoomState, AuthData> {
           return;
         }
         this.broadcast('home', { home });
+        this.broadcastPersonal(worldId);
         void this.persist(worldId, token);
         break;
       }
@@ -434,9 +518,11 @@ export class WorldRoom extends Room<RoomState, AuthData> {
         const styleId = String(payload.styleId ?? '');
         const style = ROOM_STYLES.find((s) => s.id === styleId && s.kind === kind);
         if (!room || !style) return this.toast(client, 'Unknown style.');
-        if (!(w.inventory[styleId] > 0)) return this.toast(client, `Craft a ${style.name} first.`);
-        w.inventory[styleId] -= 1;
-        if (w.inventory[styleId] <= 0) delete w.inventory[styleId];
+        if (!this.canAfford(worldId, meta.userId, { [styleId]: 1 })) {
+          return this.toast(client, `Craft a ${style.name} first.`);
+        }
+        this.takeItems(worldId, meta.userId, { [styleId]: 1 });
+        client.send('personal', { personal: this.pouch(worldId, meta.userId) });
         w.home.styles[room] = { wallpaper: w.home.styles[room]?.wallpaper ?? '', floor: w.home.styles[room]?.floor ?? '' };
         w.home.styles[room][kind] = styleId;
         this.broadcast('inv', { inventory: w.inventory });
@@ -469,12 +555,28 @@ export class WorldRoom extends Room<RoomState, AuthData> {
         break;
       }
 
-      // ---------------------------------------------------------- gift
+      // ---------------------------------------------------------- gift (real transfer)
       case 'gift': {
         const item = String(payload.item ?? '');
-        if (!(w.inventory[item] > 0)) return this.toast(client, "You don't have that to give.");
+        const mine = this.pouch(worldId, meta.userId);
+        if (!(mine[item] > 0)) {
+          if (!(w.inventory[item] > 0)) return this.toast(client, "You don't have that to give.");
+          // Shared stock only: move into personal first so gifts always come from your own hands.
+          w.inventory[item] -= 1;
+          if (w.inventory[item] <= 0) delete w.inventory[item];
+          mine[item] = (mine[item] ?? 0) + 1;
+        }
+        const toUserId = await this.partnerUserId(worldId, meta.userId, token);
+        if (!toUserId) return this.toast(client, 'There is no one to give it to yet.');
+        mine[item] -= 1;
+        if (mine[item] <= 0) delete mine[item];
+        const theirs = this.pouch(worldId, toUserId);
+        theirs[item] = (theirs[item] ?? 0) + 1;
         this.broadcast('gift', { from: client.sessionId, item, fromName: this.state.players.get(client.sessionId)?.name ?? '' });
+        this.broadcastPersonal(worldId);
+        this.broadcast('inv', { inventory: w.inventory });
         this.toast(client, 'Gift sent with love!', 'success');
+        void this.persist(worldId, token);
         break;
       }
 
@@ -495,9 +597,10 @@ export class WorldRoom extends Room<RoomState, AuthData> {
             if (sid !== client.sessionId && Date.now() - ts < SWITCH_WINDOW_MS) {
               this.broadcast('moment', { kind: 'valley_duet', players: [client.sessionId, sid] });
               w.discoveries.push('valley_duet');
-              w.inventory['glowcap'] = (w.inventory['glowcap'] ?? 0) + 2;
-              w.inventory['crystal'] = (w.inventory['crystal'] ?? 0) + 1;
-              this.broadcast('inv', { inventory: w.inventory });
+              const pouch = this.pouch(worldId, meta.userId);
+              pouch['glowcap'] = (pouch['glowcap'] ?? 0) + 2;
+              pouch['crystal'] = (pouch['crystal'] ?? 0) + 1;
+              client.send('personal', { personal: pouch });
               this.broadcast('chest', { by: client.sessionId, with: sid });
               this.tryCompleteInteract(worldId, 'valley_switches', token);
               this.valleyPresses.delete(sid);
@@ -507,6 +610,102 @@ export class WorldRoom extends Room<RoomState, AuthData> {
             }
           }
           return this.toast(client, 'The switch hums… waiting for the other half of the duet.');
+        }
+
+        // ---------------------------------------------- forest bridge puzzle
+        if (kind === 'lever_left' || kind === 'lever_right') {
+          if (me.region !== 'forest') return this.toast(client, 'The old levers are in the Whispering Forest.');
+          if (w.flags.bridgeOpen) return this.toast(client, 'The bridge is already down — the clearing awaits!');
+
+          const side = kind === 'lever_left' ? 'left' : 'right';
+          const otherSide = side === 'left' ? 'right' : 'left';
+          let record = this.leverPresses.get(client.sessionId) ?? { left: 0, right: 0 };
+          record[side] = Date.now();
+          this.leverPresses.set(client.sessionId, record);
+
+          const fresh = (t: number) => t > 0 && Date.now() - t < LEVER_WINDOW_MS;
+          const openBridge = (opener: string, helper?: string) => {
+            w.flags.bridgeOpen = true;
+            if (!w.discoveries.includes('bridge_secret')) w.discoveries.push('bridge_secret');
+            this.broadcast('bridge', { open: true, by: opener, with: helper });
+            this.broadcast('moment', { kind: 'bridge', players: helper ? [opener, helper] : [opener], solo: !helper });
+            this.broadcast('discovery', { id: 'bridge_secret', discoveries: w.discoveries });
+            this.broadcastFlags(worldId);
+            this.toast(client, 'The bridge lowers with a warm creak!', 'success');
+            this.tryCompleteInteract(worldId, 'forest_bridge', token);
+            this.leverPresses.clear();
+            void this.persist(worldId, token);
+          };
+
+          // Co-op: a different player threw the other lever just now.
+          const partnerPress = [...this.leverPresses.entries()].find(([sid, lp]) => {
+            if (sid === client.sessionId) return false;
+            return fresh(lp[otherSide]);
+          });
+          if (partnerPress) return openBridge(client.sessionId, partnerPress[0]);
+
+          // Solo: same player must throw the opposite lever, then wait a wish.
+          if (fresh(record[otherSide]) && !this.soloWish.has(client.sessionId)) {
+            this.toast(client, 'Both levers thrown — the gears grind slowly… (10s)');
+            const t = setTimeout(() => {
+              this.soloWish.delete(client.sessionId);
+              if (!this.state.players.get(client.sessionId) || w.flags.bridgeOpen) return;
+              openBridge(client.sessionId);
+            }, SOLO_WISH_MS);
+            this.soloWish.set(client.sessionId, t);
+            return;
+          }
+          return this.toast(client, 'The lever creaks… the other one waits further along the path.');
+        }
+
+        // ---------------------------------------------- hidden clearing chest
+        if (kind === 'forest_chest') {
+          if (me.region !== 'forest') return this.toast(client, 'That chest is somewhere in the forest.');
+          if (!w.flags.bridgeOpen) return this.toast(client, 'The bridge is still up — the levers guard the way.');
+          if (w.flags.chestTaken) return this.toast(client, 'The chest is empty, but the memory stays.');
+          w.flags.chestTaken = true;
+          const pouch = this.pouch(worldId, meta.userId);
+          pouch['crystal'] = (pouch['crystal'] ?? 0) + 2;
+          pouch['glowcap'] = (pouch['glowcap'] ?? 0) + 2;
+          pouch['shell'] = (pouch['shell'] ?? 0) + 1;
+          client.send('personal', { personal: pouch });
+          this.broadcast('chest', { by: client.sessionId, forest: true });
+          if (!w.discoveries.includes('clearing_chest')) w.discoveries.push('clearing_chest');
+          this.broadcast('discovery', { id: 'clearing_chest', discoveries: w.discoveries });
+          this.broadcastFlags(worldId);
+          this.toast(client, 'The old chest opens — treasures!', 'success');
+          void this.persist(worldId, token);
+          return;
+        }
+
+        // ---------------------------------------------- co-op garden bed
+        if (kind === 'garden_bed') {
+          if (me.region !== 'garden') return this.toast(client, 'The garden bed is back home in Our Garden.');
+          const planted = w.flags.gardenPlants ?? 0;
+          if (planted >= GARDEN_BLOOM_AT) return this.toast(client, 'The bed is blooming — take a photo with it!');
+          if (!this.canAfford(worldId, meta.userId, { blossom: 1 })) {
+            return this.toast(client, 'You need a blossom to plant. The bushes are full of them!');
+          }
+          this.takeItems(worldId, meta.userId, { blossom: 1 });
+          w.flags.gardenPlants = planted + 1;
+          client.send('personal', { personal: this.pouch(worldId, meta.userId) });
+          this.broadcast('inv', { inventory: w.inventory });
+          this.broadcastFlags(worldId);
+          if ((w.flags.gardenPlants ?? 0) >= GARDEN_BLOOM_AT) {
+            this.broadcast('moment', { kind: 'garden_bloom', players: [client.sessionId] });
+            const pouch = this.pouch(worldId, meta.userId);
+            pouch['herb'] = (pouch['herb'] ?? 0) + 4;
+            pouch['blossom_vase'] = (pouch['blossom_vase'] ?? 0) + 1;
+            client.send('personal', { personal: pouch });
+            if (!w.discoveries.includes('first_blooms')) w.discoveries.push('first_blooms');
+            this.broadcast('discovery', { id: 'first_blooms', discoveries: w.discoveries });
+            this.toast(client, 'The bed blooms — herbs and a vase for you!', 'success');
+            this.tryCompleteInteract(worldId, 'garden_bed', token);
+          } else {
+            this.toast(client, 'One planted — the bed is waiting for another blossom.');
+          }
+          void this.persist(worldId, token);
+          return;
         }
 
         const regionSpots: Record<string, RegionId> = {
