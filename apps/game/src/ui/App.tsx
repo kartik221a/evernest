@@ -140,23 +140,28 @@ export function App() {
   }, [phase, dialog]);
 
   // ------------------------------------------------------------- actions
-  const connectWorld = useCallback(async (worldId: string) => {
-    setConnectState({ state: 'idle' });
-    setPhase('connecting');
-    try {
-      await gameClient.connect(worldId);
-    } catch {
-      // The CONNECT_STATE error handler already showed a toast and bounced us
-      // out of the connecting screen; this just guarantees we end up on the hub.
-      setPhase('hub');
-    }
-  }, []);
-
   const enterWorld = useCallback(() => {
     bus.emit(EV.START_GAME, { region: 'garden' });
     setRegion('garden');
     setPhase('game');
   }, []);
+
+  const connectWorld = useCallback(async (worldId: string) => {
+    setConnectState({ state: 'idle' });
+    setPhase('connecting');
+    try {
+      await gameClient.connect(worldId);
+      // Join handshake succeeded — actually START the Phaser world scene now.
+      // Without this the React HUD renders over the still-running menu scene:
+      // the join worked, the hub was left behind, yet the world never appears —
+      // a "stuck" menu-with-HUD page right after "Enter our world" / "Join with code".
+      enterWorld();
+    } catch {
+      // The CONNECT_STATE error handler already showed a toast and bounced us
+      // out of the connecting screen; this just guarantees we end up on the hub.
+      setPhase('hub');
+    }
+  }, [enterWorld]);
 
   const logout = useCallback(async () => {
     gameClient.leave();
