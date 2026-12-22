@@ -122,6 +122,9 @@ export interface ProbeTablesResult {
   missing: string[];
   /** Tables exist, but the anon/authenticated roles have no privileges (needs a GRANT fix). */
   permissionIssue: boolean;
+  /** Tables exist, but an RLS policy is broken — e.g. 42P17 "infinite recursion
+   *  detected in policy for relation \"world_members\"" (needs the policy fix SQL). */
+  policyIssue: boolean;
 }
 
 /** Detects whether the required tables exist and are reachable (drives the setup screen). */
@@ -129,12 +132,17 @@ export async function probeTables(): Promise<ProbeTablesResult> {
   const needed = ['profiles', 'worlds', 'world_members', 'world_state', 'memories'];
   const missing: string[] = [];
   let permissionIssue = false;
+  let policyIssue = false;
   for (const t of needed) {
     const { error } = await sb().from(t).select('*').limit(1);
     if (!error) continue;
     const code = (error as { code?: string }).code ?? '';
     const msg = error.message.toLowerCase();
-    if (code === '42P01' || code === 'PGRST205' || msg.includes('does not exist') || msg.includes('not found')) {
+    if (code === '42P17' || msg.includes('infinite recursion')) {
+      // An RLS policy queries its own table (world_members_select did), so every
+      // membership-based query fails. The fix is the policy-fix SQL (002).
+      policyIssue = true;
+    } else if (code === '42P01' || code === 'PGRST205' || msg.includes('does not exist') || msg.includes('not found')) {
       missing.push(t);
     } else if (code === '42501' || msg.includes('permission')) {
       // The table exists but anon/authenticated were never granted privileges.
@@ -143,5 +151,5 @@ export async function probeTables(): Promise<ProbeTablesResult> {
       permissionIssue = true;
     }
   }
-  return { ok: missing.length === 0 && !permissionIssue, missing, permissionIssue };
+  return { ok: missing.length === 0 && !permissionIssue && !policyIssue, missing, permissionIssue, policyIssue };
 }
