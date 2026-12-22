@@ -51,6 +51,7 @@ export function App() {
   const [celebrate, setCelebrate] = useState<string | null>(null);
   const [photo, setPhoto] = useState<string | null>(null);
   const [region, setRegion] = useState<string>('garden');
+  const [newBuild, setNewBuild] = useState<number | null>(null);
   const tick = useGameTick([
     EV.SNAPSHOT, EV.INV, EV.QUESTS, EV.PLAYERS, EV.REGIONS, EV.NEARBY_CHANGED,
   ]);
@@ -90,7 +91,12 @@ export function App() {
   useEffect(() => {
     const offs = [
       bus.on(EV.TOAST, pushToast),
-      bus.on(EV.SNAPSHOT, () => setPhase('game')),
+      bus.on(EV.SNAPSHOT, () => {
+        // Remember that this tab has a live room, so the fresh-build guard
+        // below never yanks a player out of the world mid-session.
+        try { sessionStorage.setItem('evernest.inGame', '1'); } catch { /* private mode */ }
+        setPhase('game');
+      }),
       bus.on(EV.NPC_DIALOG, (d: { npcId: string; name: string; role: string; lines: string[] }) => {
         setDialog({ ...d, line: 0 });
       }),
@@ -163,10 +169,42 @@ export function App() {
     }
   }, [enterWorld]);
 
+  // ------------------------------------------------------------- fresh-build guard
+  // A stale cached bundle made "join with code" look broken for days: the world
+  // DID join, but the old client never started the scene. On boot ask the host
+  // for version.json (no-store) and, if a newer build shipped and this tab has
+  // no live room, reload exactly once to pick it up. While in a room, show a
+  // banner instead of interrupting the session.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`/version.json?cb=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok || cancelled) return;
+        const v = (await res.json()) as { build?: number };
+        if (typeof v?.build !== 'number' || typeof __APP_BUILD__ !== 'number' || v.build <= __APP_BUILD__) return;
+        let inGame = false;
+        let reloaded = '';
+        try {
+          inGame = sessionStorage.getItem('evernest.inGame') === '1';
+          reloaded = sessionStorage.getItem('evernest.reloadFor') ?? '';
+        } catch { /* private mode */ }
+        if (!inGame && reloaded !== String(v.build)) {
+          try { sessionStorage.setItem('evernest.reloadFor', String(v.build)); } catch { /* private mode */ }
+          window.location.reload();
+          return;
+        }
+        if (!cancelled) setNewBuild(v.build);
+      } catch { /* dev mode or offline — nothing to check */ }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
   const logout = useCallback(async () => {
     gameClient.leave();
     await api.signOut();
     bus.emit('ph:to_menu');
+    try { sessionStorage.removeItem('evernest.inGame'); } catch { /* private mode */ }
     setHasSession(false);
     setPanel(null);
     setPhase('menu');
@@ -250,6 +288,12 @@ export function App() {
 
   return (
     <>
+      {newBuild != null && (
+        <div className="update-banner">
+          <span>A new version of Evernest just shipped — refresh to get it.</span>
+          <button className="btn small" onClick={() => window.location.reload()}>Refresh</button>
+        </div>
+      )}
       <HudTop worldName={store.worldName} dot={worldDot} region={region} onRegion={(r) => setRegion(r)} onPanel={setPanel} onPhoto={() => bus.emit(EV.PHOTO_TAKE)} />
       {tracker && !panel && (
         <div className="panel quest-tracker">

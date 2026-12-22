@@ -111,10 +111,14 @@ export async function createWorld(name: string): Promise<WorldRow> {
 }
 
 export async function joinWorld(inviteCode: string): Promise<WorldRow> {
-  const { data, error } = await sb().rpc('join_world', { p_invite_code: inviteCode.trim().toUpperCase() });
+  const code = inviteCode.trim().toUpperCase();
+  const { data, error } = await sb().rpc('join_world', { p_invite_code: code });
   if (error) throw new Error(error.message);
-  const row = (Array.isArray(data) ? data[0] : data) as { world_id: string; world_name: string };
-  return { id: row.world_id, name: row.world_name, invite_code: inviteCode.trim().toUpperCase(), owner_id: '' };
+  const row = (Array.isArray(data) ? data[0] : data) as { world_id: string; world_name?: string } | undefined;
+  if (!row?.world_id) {
+    throw new Error('Could not join that world — double-check the code with your partner and try again.');
+  }
+  return { id: row.world_id, name: row.world_name ?? 'Our Nest', invite_code: code, owner_id: '' };
 }
 
 // ---------------------------------------------------------------- memories
