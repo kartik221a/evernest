@@ -320,6 +320,8 @@ export function CharacterCreator({ initial, onDone }: { initial?: Partial<Player
 }
 
 // ---------------------------------------------------------------- world hub
+const ACTIVE_WORLD_KEY = 'evernest.activeWorld';
+
 export function WorldHub({ onEnterWorld, onLogout }: { onEnterWorld: (worldId: string) => void; onLogout: () => void }) {
   const [world, setWorld] = useState<api.WorldRow | null | 'loading'>('loading');
   const [name, setName] = useState('Our Nest');
@@ -330,18 +332,37 @@ export function WorldHub({ onEnterWorld, onLogout }: { onEnterWorld: (worldId: s
   React.useEffect(() => {
     void (async () => {
       try {
-        setWorld(await api.fetchMyWorld());
+        const worlds = await api.fetchMyWorlds();
+        // Sticky: the world the user last chose (e.g. the partner's nest they
+        // joined by code) wins, even when re-joining doesn't bump joined_at.
+        let active: api.WorldRow | null = null;
+        try {
+          const saved = localStorage.getItem(ACTIVE_WORLD_KEY);
+          if (saved) active = worlds.find((w) => w.id === saved) ?? null;
+        } catch {
+          /* private mode */
+        }
+        setWorld(active ?? worlds[0] ?? null);
       } catch {
         setWorld(null);
       }
     })();
   }, []);
 
+  const choose = (w: api.WorldRow) => {
+    setWorld(w);
+    try {
+      localStorage.setItem(ACTIVE_WORLD_KEY, w.id);
+    } catch {
+      /* private mode */
+    }
+  };
+
   const create = async () => {
     setBusy(true);
     setError(null);
     try {
-      setWorld(await api.createWorld(name.trim() || 'Our Nest'));
+      choose(await api.createWorld(name.trim() || 'Our Nest'));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -353,8 +374,7 @@ export function WorldHub({ onEnterWorld, onLogout }: { onEnterWorld: (worldId: s
     setBusy(true);
     setError(null);
     try {
-      const joined = await api.joinWorld(code);
-      setWorld(joined);
+      choose(await api.joinWorld(code));
       setCode('');
     } catch (err) {
       setError((err as Error).message);

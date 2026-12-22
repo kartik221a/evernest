@@ -72,14 +72,35 @@ export interface WorldRow {
 }
 
 export async function fetchMyWorld(): Promise<WorldRow | null> {
+  return (await fetchMyWorlds())[0] ?? null;
+}
+
+/** All worlds the user is a member of, most recently joined first. */
+export async function fetchMyWorlds(): Promise<WorldRow[]> {
   const s = await getSession();
-  if (!s) return null;
-  // Prefer the most recently joined world — after joining a partner by invite
-  // code that world becomes "home" on the next visit (not the first row).
-  const { data, error } = await sb().from('world_members').select('worlds(id,name,invite_code,owner_id)').eq('user_id', s.user.id).order('joined_at', { ascending: false }).limit(1).maybeSingle();
-  if (error || !data) return null;
-  const row = data as unknown as { worlds: WorldRow | WorldRow[] };
-  return Array.isArray(row.worlds) ? (row.worlds[0] ?? null) : row.worlds;
+  if (!s) return [];
+  const { data, error } = await sb().from('world_members').select('worlds(id,name,invite_code,owner_id)').eq('user_id', s.user.id).order('joined_at', { ascending: false });
+  if (error || !data) return [];
+  return (data as unknown as { worlds: WorldRow | WorldRow[] }[])
+    .map((row) => (Array.isArray(row.worlds) ? row.worlds[0] : row.worlds))
+    .filter((w): w is WorldRow => !!w);
+}
+
+/** The world the user last chose in the hub (sticky across reloads). */
+export function getActiveWorldId(): string | null {
+  try {
+    return localStorage.getItem('evernest.activeWorld');
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveWorldId(worldId: string): void {
+  try {
+    localStorage.setItem('evernest.activeWorld', worldId);
+  } catch {
+    /* private mode — the hub falls back to the newest membership */
+  }
 }
 
 export async function createWorld(name: string): Promise<WorldRow> {
@@ -144,6 +165,8 @@ export async function probeTables(): Promise<ProbeTablesResult> {
       // An RLS policy queries its own table (world_members_select did), so every
       // membership-based query fails. The fix is the policy-fix SQL (002).
       policyIssue = true;
+    } else if (code === '42P01' || code === 'PGRST205' || msg.includes('does not exist') || msg.includes('not found')) {
+      missing.push(t);
     } else if (code === '42P01' || code === 'PGRST205' || msg.includes('does not exist') || msg.includes('not found')) {
       missing.push(t);
     } else if (code === '42501' || msg.includes('permission')) {
