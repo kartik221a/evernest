@@ -3,7 +3,7 @@ import { GAME_SERVER_URL } from '../config.js';
 import { bus, EV } from './bus.js';
 import { saveToken } from './supabaseClient.js';
 import type {
-  HomeLayout, MemoryEntry, QuestProgressData, RegionId, WorldSnapshot,
+  HomeLayout, MemoryEntry, QuestProgressData, RegionId, WorldFlags, WorldSnapshot,
 } from '@evernest/shared';
 
 export interface RemotePlayer {
@@ -25,6 +25,9 @@ export class GameStore {
   worldName = '';
   profile: { id: string; name: string; appearance: unknown } | null = null;
   inventory: Record<string, number> = {};
+  /** My personal pouch (keyed by item id). */
+  personalMine: Record<string, number> = {};
+  flags: WorldFlags = {};
   home: HomeLayout = { rooms: {}, styles: {} };
   quests: Record<string, QuestProgressData> = {};
   regions: RegionId[] = ['garden', 'home', 'forest'];
@@ -109,6 +112,8 @@ export class GameClient {
       store.profile = msg.profile;
       const snap = msg.snapshot as WorldSnapshot;
       store.inventory = snap.inventory ?? {};
+      store.personalMine = snap.personal?.[msg.profile?.id ?? ''] ?? {};
+      store.flags = snap.flags ?? {};
       store.home = snap.home ?? { rooms: {}, styles: {} };
       store.quests = snap.quests ?? {};
       store.regions = snap.regions ?? ['garden', 'home', 'forest'];
@@ -133,6 +138,8 @@ export class GameClient {
       }
       bus.emit(EV.SNAPSHOT, msg);
       bus.emit(EV.INV, { inventory: store.inventory });
+      bus.emit(EV.PERSONAL, { personal: store.personalMine });
+      bus.emit(EV.FLAGS, { flags: store.flags });
       bus.emit(EV.HOME, { home: store.home });
       bus.emit(EV.QUESTS, { quests: store.quests });
       bus.emit(EV.REGIONS, { regions: store.regions });
@@ -164,6 +171,20 @@ export class GameClient {
     room.onMessage('inv', (msg) => {
       store.inventory = msg.inventory ?? {};
       bus.emit(EV.INV, { inventory: store.inventory });
+    });
+
+    room.onMessage('personal', (msg) => {
+      store.personalMine = msg.personal ?? {};
+      bus.emit(EV.PERSONAL, { personal: store.personalMine });
+    });
+
+    room.onMessage('flags', (msg) => {
+      store.flags = msg.flags ?? {};
+      bus.emit(EV.FLAGS, { flags: store.flags });
+    });
+
+    room.onMessage('bridge', (msg) => {
+      bus.emit(EV.BRIDGE, msg);
     });
 
     room.onMessage('home', (msg) => {

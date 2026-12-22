@@ -7,7 +7,7 @@ export class EventBus {
   on(event: string, fn: Handler): () => void {
     let set = this.map.get(event);
     if (!set) {
-      set = new Set();
+      set = new Set<Handler>();
       this.map.set(event, set);
     }
     set.add(fn);
@@ -51,6 +51,9 @@ export const EV = {
   CHEST: 'net:chest',
   NODE: 'net:node',
   PLAYERS: 'net:players',
+  PERSONAL: 'net:personal',
+  FLAGS: 'net:flags',
+  BRIDGE: 'net:bridge',
   CONNECT_STATE: 'net:connect_state', // { state: 'connecting'|'connected'|'reconnecting'|'error', detail? }
   FATAL: 'net:fatal',
   SAVE_OK: 'net:save_ok',
