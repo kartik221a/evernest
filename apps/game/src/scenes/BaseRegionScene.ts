@@ -8,6 +8,7 @@ import { buildScenery, type SceneryHandle } from '../art/scenery.js';
 import { CharacterAvatar, type AnimName } from '../art/character.js';
 import { ResourceNodeView } from '../actors/ResourceNodeView.js';
 import { audio } from '../audio/engine.js';
+import { dayPhase } from '../util/worldClock.js';
 
 export interface SpotDef {
   id: string;
@@ -54,6 +55,8 @@ export class BaseRegionScene extends Phaser.Scene {
   protected viewW = 1280;
   protected groundBodies!: Phaser.Physics.Arcade.StaticGroup;
   protected promptText!: Phaser.GameObjects.Text;
+  protected dayOverlay!: Phaser.GameObjects.Rectangle;
+  protected wildlife: Phaser.GameObjects.Container[] = [];
 
   constructor(cfg: RegionConfig) {
     super({ key: `region:${cfg.id}` });
@@ -140,6 +143,13 @@ export class BaseRegionScene extends Phaser.Scene {
       .setOrigin(0.5, 1)
       .setDepth(200);
 
+    // day/night lighting overlay (camera-fixed)
+    this.dayOverlay = this.add
+      .rectangle(this.cameras.main.midPoint.x, this.cameras.main.midPoint.y, this.scale.width + 200, this.scale.height + 200, 0xffffff, 0)
+      .setScrollFactor(0)
+      .setDepth(600);
+
+    this.spawnWildlife();
     this.wireNetwork();
     audio.startMusic();
     audio.startAmbience(this.cfg.id);
@@ -150,6 +160,75 @@ export class BaseRegionScene extends Phaser.Scene {
 
   protected buildInteriorShell(): void {
     // overridden by HomeScene
+  }
+
+  // ------------------------------------------------------------- wildlife
+  protected spawnWildlife(): void {
+    const { width: W, groundY, id } = this.cfg;
+    const random = (min: number, max: number) => min + Math.random() * (max - min);
+
+    // Butterflies drift low through the meadows and woods.
+    if (id === 'garden' || id === 'forest') {
+      for (let i = 0; i < 7; i++) {
+        const b = this.add.image(random(60, W - 60), random(groundY - 220, groundY - 30), 'petal')
+          .setScale(0.8).setTint([0xf78fb3, 0xffd98a, 0xbfd8ff][i % 3]).setDepth(15);
+        this.tweens.add({ targets: b, x: b.x + random(-90, 90), y: b.y + random(-60, 30), duration: random(2600, 5200), yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        this.tweens.add({ targets: b, angle: 12, scale: 0.6, duration: 240, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        this.wildlife.push(b as unknown as Phaser.GameObjects.Container);
+      }
+    }
+
+    // Fireflies glow in the valley and on forest evenings.
+    if (id === 'valley' || id === 'forest') {
+      for (let i = 0; i < 6; i++) {
+        const f = this.add.image(random(60, W - 60), random(groundY - 200, groundY - 20), 'spark')
+          .setScale(1).setTint(0xd8ffb0).setAlpha(0.8).setDepth(16).setBlendMode(Phaser.BlendModes.ADD);
+        this.tweens.add({ targets: f, alpha: 0.15, duration: random(700, 1600), yoyo: true, repeat: -1 });
+        this.tweens.add({ targets: f, x: f.x + random(-50, 50), y: f.y + random(-40, 40), duration: random(2200, 4600), yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        this.wildlife.push(f as unknown as Phaser.GameObjects.Container);
+      }
+    }
+
+    // Little rabbits hop around the clearing edges.
+    if (id === 'garden' || id === 'forest') {
+      for (let i = 0; i < 2; i++) {
+        const rabbit = this.add.container(random(120, W - 120), groundY);
+        const body = this.add.graphics();
+        body.fillStyle(0xf6f2ea, 1);
+        body.fillEllipse(0, -10, 26, 18);
+        body.fillCircle(11, -18, 8);
+        body.fillEllipse(8, -30, 6, 14);
+        body.fillEllipse(14, -30, 6, 14);
+        body.fillStyle(0x3a2a30, 1);
+        body.fillCircle(14, -19, 1.6);
+        body.fillCircle(8, -19, 1.6);
+        rabbit.add(body);
+        rabbit.setDepth(14);
+        const hop = () => {
+          const dx = random(-70, 70);
+          this.tweens.add({ targets: rabbit, x: rabbit.x + dx, duration: Math.abs(dx) * 14, ease: 'Sine.easeInOut', onComplete: () => this.time.delayedCall(random(900, 2400), hop) });
+          this.tweens.add({ targets: rabbit, y: groundY - 8, duration: 140, yoyo: true, repeat: 1, ease: 'Quad.easeOut' });
+        };
+        this.time.delayedCall(random(400, 1600), hop);
+        this.wildlife.push(rabbit);
+      }
+    }
+
+    // Birds glide over the sea and peaks.
+    if (id === 'seaside' || id === 'snow' || id === 'garden') {
+      for (let i = 0; i < 3; i++) {
+        const bird = this.add.image(-30, random(60, groundY - 260), 'leaf')
+          .setScale(0.7).setTint(0x5a4632).setAlpha(0.75).setDepth(16);
+        const glide = () => {
+          bird.y = random(60, groundY - 260);
+          bird.x = -30;
+          this.tweens.add({ targets: bird, x: W + 40, duration: random(14000, 22000), onComplete: () => this.time.delayedCall(random(1200, 3600), glide) });
+          this.tweens.add({ targets: bird, angle: 8, duration: 260, yoyo: true, repeat: -1 });
+        };
+        this.time.delayedCall(random(0, 4000), glide);
+        this.wildlife.push(bird as unknown as Phaser.GameObjects.Container);
+      }
+    }
   }
 
   protected buildGround(): void {
@@ -236,6 +315,76 @@ export class BaseRegionScene extends Phaser.Scene {
         void label;
         break;
       }
+      case 'lever_left':
+      case 'lever_right': {
+        const thrown = store.flags.bridgeOpen === true;
+        // mossy stone base + wooden arm
+        g.fillStyle(0x6a7a62, 1);
+        g.fillRoundedRect(spot.x - 16, groundY - 18, 32, 18, 6);
+        g.fillStyle(0x8a5a33, 1);
+        g.fillRect(spot.x - 4, groundY - 44, 8, 28);
+        // arm angle: up when untouched, sideways when thrown
+        const armX = thrown ? spot.x + 16 : spot.x - 12;
+        const armY = thrown ? groundY - 40 : groundY - 56;
+        g.fillStyle(0xa5713f, 1);
+        g.fillRoundedRect(Math.min(armX, spot.x - 4), armY, Math.abs(armX - (spot.x - 4)) + 10, 8, 4);
+        g.fillStyle(0xffd98a, 1);
+        g.fillCircle(armX + (thrown ? 6 : -2), armY + 4, 4);
+        if (!thrown) {
+          const glow = this.add.image(spot.x, groundY - 40, 'glow').setScale(0.7).setAlpha(0.4).setTint(0xffd98a);
+          this.tweens.add({ targets: glow, alpha: 0.15, yoyo: true, repeat: -1, duration: 900 });
+        }
+        break;
+      }
+      case 'forest_chest': {
+        const taken = store.flags.chestTaken === true;
+        g.fillStyle(0x6e4426, 1);
+        g.fillRoundedRect(spot.x - 24, groundY - 24, 48, 24, 5);
+        g.fillStyle(0x8a5a33, 1);
+        if (taken) {
+          g.fillRoundedRect(spot.x - 24, groundY - 44, 48, 14, 5);
+          g.fillStyle(0x2b2233, 0.5);
+          g.fillRoundedRect(spot.x - 18, groundY - 30, 36, 8, 3);
+        } else {
+          g.fillRoundedRect(spot.x - 24, groundY - 38, 48, 15, 5);
+        }
+        g.fillStyle(0xffd98a, 1);
+        g.fillRect(spot.x - 3, groundY - 30, 6, 7);
+        if (!taken) {
+          const glow = this.add.image(spot.x, groundY - 26, 'glow').setScale(1.1).setAlpha(0.45).setTint(0xffe1a8);
+          this.tweens.add({ targets: glow, alpha: 0.18, yoyo: true, repeat: -1, duration: 1100 });
+        }
+        break;
+      }
+      case 'garden_bed': {
+        const planted = store.flags.gardenPlants ?? 0;
+        g.fillStyle(0x6e4a2f, 1);
+        g.fillRoundedRect(spot.x - 52, groundY - 16, 104, 22, 8);
+        g.fillStyle(0x5e3f26, 1);
+        g.fillRect(spot.x - 46, groundY - 12, 92, 6);
+        // frame
+        g.fillStyle(0x8a5a33, 1);
+        g.fillRect(spot.x - 54, groundY - 20, 4, 26);
+        g.fillRect(spot.x + 50, groundY - 20, 4, 26);
+        const bloom = planted >= 2;
+        const spots = [
+          { dx: -32, c: bloom ? 0xf78fb3 : 0x7cc47f, r: bloom ? 7 : 4 },
+          { dx: -10, c: bloom ? 0xffd98a : 0x7cc47f, r: bloom ? 6 : 3 },
+          { dx: 14, c: bloom ? 0xbfd8ff : 0x7cc47f, r: bloom ? 7 : 4 },
+          { dx: 36, c: bloom ? 0xf2a6b8 : 0x7cc47f, r: bloom ? 6 : 3 },
+        ];
+        for (const s of spots) {
+          g.fillStyle(0x4a7a3f, 1);
+          g.fillRect(spot.x + s.dx - 1.5, groundY - 22, 3, 8);
+          g.fillStyle(s.c, 1);
+          g.fillCircle(spot.x + s.dx, groundY - 24, s.r);
+          if (bloom) {
+            g.fillStyle(0xffffff, 0.5);
+            g.fillCircle(spot.x + s.dx - 2, groundY - 26, 1.6);
+          }
+        }
+        break;
+      }
       default:
         break;
     }
@@ -287,7 +436,21 @@ export class BaseRegionScene extends Phaser.Scene {
       }),
       bus.on(EV.TRAVEL, (msg: { region: RegionId }) => this.travel(msg.region)),
       bus.on(EV.PHOTO_TAKE, () => this.takeSnapshot()),
+      bus.on(EV.FLAGS, () => this.redrawSpots()),
     );
+  }
+
+  /** Re-render spot graphics after world flags change (bridge, chest, garden). */
+  protected redrawSpots(): void {
+    const defs = this.cfg.spots ?? [];
+    for (const spot of defs) {
+      const existing = this.spotViews.get(spot.id);
+      if (!existing) continue;
+      existing.graphics.destroy();
+      const g = this.add.graphics();
+      this.drawSpot(g, spot);
+      this.spotViews.set(spot.id, { x: spot.x, label: spot.label, kind: spot.kind, graphics: g });
+    }
   }
 
   protected playMoment(msg: { kind: string; players: string[]; solo?: boolean }): void {
@@ -339,6 +502,8 @@ export class BaseRegionScene extends Phaser.Scene {
     for (const u of this.unsubscribers) u();
     this.unsubscribers = [];
     this.scenery?.destroy();
+    for (const w of this.wildlife) w.destroy();
+    this.wildlife = [];
     audio.stopAmbience();
   }
 
@@ -404,6 +569,11 @@ export class BaseRegionScene extends Phaser.Scene {
 
   update(_time: number, delta: number): void {
     if (!this.playerBody) return;
+    // day/night lighting
+    const phase = dayPhase();
+    this.dayOverlay.setSize(this.scale.width + 200, this.scale.height + 200);
+    this.dayOverlay.setFillStyle(phase.tint, phase.alpha);
+
     const speed = this.keys.shift.isDown ? 340 : 200;
     const left = this.cursors.left.isDown || this.keys.a.isDown;
     const right = this.cursors.right.isDown || this.keys.d.isDown;
