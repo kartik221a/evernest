@@ -322,6 +322,15 @@ export function CharacterCreator({ initial, onDone }: { initial?: Partial<Player
 // ---------------------------------------------------------------- world hub
 const ACTIVE_WORLD_KEY = 'evernest.activeWorld';
 
+// Same stamp as the menu layer (kept local to avoid an import cycle).
+function hubBuildStamp(): string {
+  try {
+    return new Date(__APP_BUILD__).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  } catch {
+    return 'dev';
+  }
+}
+
 export function WorldHub({ onEnterWorld, onLogout }: { onEnterWorld: (worldId: string) => void; onLogout: () => void }) {
   const [world, setWorld] = useState<api.WorldRow | null | 'loading'>('loading');
   const [name, setName] = useState('Our Nest');
@@ -426,7 +435,11 @@ export function WorldHub({ onEnterWorld, onLogout }: { onEnterWorld: (worldId: s
           </>
         )}
         {error && <div className="error-text">{error}</div>}
+        <div className="menu-links">
+          <a className="link-btn" href="/how-to-play" target="_blank" rel="noreferrer">How to play</a>
+        </div>
         <button className="btn ghost small" onClick={onLogout}>Log out</button>
+        <div className="build-stamp">cozy full build · {hubBuildStamp()}</div>
       </div>
     </div>
   );
