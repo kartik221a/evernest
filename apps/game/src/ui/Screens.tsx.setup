@@ -1,0 +1,117 @@
+import React, { useState } from 'react';
+import * as api from '../net/supabaseClient.js';
+import { store } from '../net/gameClient.js';
+import { audio } from '../audio/engine.js';
+import { Icons } from './Icons.js';
+import type { PlayerAppearance } from '@evernest/shared';
+// Single source of truth: the full schema lives in the repo's migration file and
+// is bundled into the client so the "Copy" button always works on a static host.
+import setupSql from '../../../../supabase/migrations/001_init.sql?raw';
+import policyFixSql from '../../../../supabase/migrations/002_fix_rls_and_rpcs.sql?raw';
+
+const GRANTS_SQL = `-- Evernest — permissions fix (run this whole file in the Supabase SQL Editor)
+--
+-- Your tables already exist, but the anon/authenticated roles have no table
+-- privileges (this happens when tables are created from the SQL Editor on
+-- newer Supabase projects). This small script grants them. Safe to re-run.
+
+grant usage on schema public to anon, authenticated;
+
+grant all on all tables in schema public to anon, authenticated;
+grant all on all sequences in schema public to anon, authenticated;
+
+-- future tables get privileges too
+alter default privileges in schema public grant all on tables to anon, authenticated;
+alter default privileges in schema public grant all on sequences to anon, authenticated;
+
+notify pgrst, 'reload schema';
+`;
+
+export function SetupScreen({ missing, permissionIssue, policyIssue, onRetry }: { missing: string[]; permissionIssue: boolean; policyIssue: boolean; onRetry: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const copySql = async () => {
+    const sql = policyIssue ? policyFixSql : permissionIssue ? GRANTS_SQL : setupSql;
+    try {
+      await navigator.clipboard.writeText(sql);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } catch {
+      // Clipboard unavailable — fall back to opening the SQL as a text file.
+      const url = URL.createObjectURL(new Blob([sql], { type: 'text/plain' }));
+      window.open(url, '_blank');
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+  };
+  if (policyIssue) {
+    return (
+      <div className="screen-center">
+        <div className="panel" style={{ padding: 28, maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="title">One tiny database fix</div>
+          <div className="subtitle">
+            Your tables and your data are <b>all fine</b> — this is not a setup problem.
+            Two security rules in the database are buggy: one loops forever
+            (<i>infinite recursion detected in policy</i>) and one collides with a
+            function output name (<i>column reference world_id is ambiguous</i>). That is
+            exactly why running the schema SQL again never helped — and why the world
+            would not load. The small fix below replaces those two rules in seconds; your
+            world and all progress stay untouched.
+          </div>
+          <ol style={{ fontSize: 14, lineHeight: 1.7, paddingLeft: 20, color: '#e8dcc8' }}>
+            <li>Open your Supabase dashboard → <b>SQL Editor</b></li>
+            <li>Copy the small <b>policy fix SQL</b> below and paste it there</li>
+            <li>Press <b>Run</b>, then come back and press <b>Retry connection</b></li>
+          </ol>
+          <button className="btn" onClick={copySql}>{copied ? 'Copied!' : 'Copy policy fix SQL'}</button>
+          <button className="btn ghost" onClick={onRetry}>Retry connection</button>
+          <div className="subtitle" style={{ fontSize: 11 }}>
+            The same script is also at <code>supabase/migrations/002_fix_rls_and_rpcs.sql</code> in the repository.
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (permissionIssue) {
+    return (
+      <div className="screen-center">
+        <div className="panel" style={{ padding: 28, maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="title">Almost there — permissions fix</div>
+          <div className="subtitle">
+            Good news: your tables <b>already exist</b>. Supabase just hasn't granted the
+            <b> anon</b> / <b>authenticated</b> roles access to them yet — this happens when
+            tables are created from the SQL Editor. That is why the game still shows this screen.
+          </div>
+          <ol style={{ fontSize: 14, lineHeight: 1.7, paddingLeft: 20, color: '#e8dcc8' }}>
+            <li>Open your Supabase dashboard → <b>SQL Editor</b></li>
+            <li>Copy the small <b>permissions fix SQL</b> below and paste it there</li>
+            <li>Press <b>Run</b>, then come back and retry</li>
+          </ol>
+          <button className="btn" onClick={copySql}>{copied ? 'Copied!' : 'Copy permissions fix SQL'}</button>
+          <button className="btn ghost" onClick={onRetry}>Retry connection</button>
+          <div className="subtitle" style={{ fontSize: 11 }}>
+            The same script is also at <code>supabase/migrations/002_grants.sql</code> in the repository.
+          </div>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="screen-center">
+      <div className="panel" style={{ padding: 28, maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div className="title">One-time database setup</div>
+        <div className="subtitle">
+          Evernest needs its tables in your Supabase project. Missing: <b>{missing.join(', ')}</b>
+        </div>
+        <ol style={{ fontSize: 14, lineHeight: 1.7, paddingLeft: 20, color: '#e8dcc8' }}>
+          <li>Open your Supabase dashboard → <b>SQL Editor</b></li>
+          <li>Copy the full schema SQL below and paste it there</li>
+          <li>Press <b>Run</b>, then come back and retry</li>
+        </ol>
+        <button className="btn" onClick={copySql}>{copied ? 'Copied!' : 'Copy schema SQL'}</button>
+        <button className="btn ghost" onClick={onRetry}>Retry connection</button>
+        <div className="subtitle" style={{ fontSize: 11 }}>
+          The SQL is also at <code>supabase/migrations/001_init.sql</code> in the repository.
+        </div>
+      </div>
+    </div>
+  );
+}
