@@ -8,6 +8,7 @@ import { audio } from '../audio/engine.js';
 import * as api from '../net/supabaseClient.js';
 import { useGameTick } from './App.js';
 import { Icons } from './Icons.js';
+import { ItemIcon, itemLabel } from './ItemIcon.js';
 
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
@@ -23,64 +24,78 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
 
 // ---------------------------------------------------------------- inventory
 export function InventoryPanel({ onClose }: { onClose: () => void }) {
-  const tick = useGameTick([EV.INV]);
-  const entries = Object.entries(store.inventory).filter(([, n]) => n > 0);
+  useGameTick([EV.INV, EV.PERSONAL]);
+  const [tab, setTab] = useState<'personal' | 'shared'>('personal');
+  const shared = Object.entries(store.inventory).filter(([, n]) => n > 0);
+  const mine = Object.entries(store.personalMine).filter(([, n]) => n > 0);
+  const entries = tab === 'personal' ? mine : shared;
   const [gifting, setGifting] = useState<string | null>(null);
-  void tick;
-  return (
-    <Sheet title="Inventory" onClose={onClose}>
-      {entries.length === 0 && <div className="subtitle">Nothing yet — go explore and gather!</div>}
-      {entries.map(([id, n]) => {
-        const res = RESOURCE_MAP[id];
-        const furn = FURNITURE_MAP[id];
-        const isTool = ['basket', 'watering_can', 'fishing_rod'].includes(id);
-        const isStyle = ROOM_STYLES.some((s) => s.id === id);
-        return (
-          <div key={id} className="card">
-            <div className="row">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                {res ? (
-                  <span style={{ width: 16, height: 16, borderRadius: 6, background: '#' + res.color.toString(16).padStart(6, '0'), display: 'inline-block' }} />
-                ) : (
-                  <Icons.heart />
-                )}
-                <div>
-                  <div className="item-name">{res?.name ?? furn?.name ?? id.replace(/_/g, ' ')}</div>
-                  <div className="item-desc">{res?.desc ?? furn?.desc ?? (isTool ? 'A useful tool for your adventures.' : isStyle ? 'A decoration style for your rooms.' : '')}</div>
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <span className="chip">x{n}</span>
-                {furn && (
-                  <button className="btn small" onClick={() => {
-                    bus.emit(EV.DECORATE_MODE, { active: false });
-                    setTimeout(() => bus.emit(EV.DECORATE_MODE, { active: true, mode: 'place', item: id }), 30);
-                    onClose();
-                  }}>Place</button>
-                )}
-                {!furn && !isTool && !isStyle && (
-                  <button className="btn ghost small" onClick={() => setGifting(gifting === id ? null : id)}>Gift</button>
-                )}
-              </div>
+
+  const row = ([id, n]: [string, number]) => {
+    const res = RESOURCE_MAP[id];
+    const furn = FURNITURE_MAP[id];
+    const isTool = ['basket', 'watering_can', 'fishing_rod'].includes(id);
+    const isStyle = ROOM_STYLES.some((s) => s.id === id);
+    return (
+      <div key={`${tab}-${id}`} className="card inv-card">
+        <div className="row">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <ItemIcon id={id} size={46} />
+            <div>
+              <div className="item-name">{itemLabel(id)}</div>
+              <div className="item-desc">{res?.desc ?? furn?.desc ?? (isTool ? 'A useful tool for your adventures.' : isStyle ? 'A decoration style for your rooms.' : '')}</div>
             </div>
-            {gifting === id && (
-              <div style={{ marginTop: 8 }}>
-                <button className="btn small" onClick={() => { gameClient.sendAction('gift', { item: id }); setGifting(null); }}>
-                  Send this with love
-                </button>
-              </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span className="chip">x{n}</span>
+            {furn && (
+              <button className="btn small" onClick={() => {
+                bus.emit(EV.DECORATE_MODE, { active: false });
+                setTimeout(() => bus.emit(EV.DECORATE_MODE, { active: true, mode: 'place', item: id }), 30);
+                onClose();
+              }}>Place</button>
+            )}
+            {!furn && !isTool && !isStyle && tab === 'personal' && (
+              <button className="btn ghost small" onClick={() => setGifting(gifting === id ? null : id)}>Gift</button>
             )}
           </div>
-        );
-      })}
+        </div>
+        {gifting === id && (
+          <div style={{ marginTop: 8 }}>
+            <button className="btn small" onClick={() => { gameClient.sendAction('gift', { item: id }); setGifting(null); }}>
+              Send this with love
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <Sheet title="Inventory" onClose={onClose}>
+      <div className="tab-row">
+        <button className={`tab ${tab === 'personal' ? 'on' : ''}`} onClick={() => setTab('personal')}>
+          Personal {mine.length > 0 && <span className="tab-count">{mine.length}</span>}
+        </button>
+        <button className={`tab ${tab === 'shared' ? 'on' : ''}`} onClick={() => setTab('shared')}>
+          Shared {shared.length > 0 && <span className="tab-count">{shared.length}</span>}
+        </button>
+      </div>
+      <div className="item-desc" style={{ marginBottom: 8 }}>
+        {tab === 'personal'
+          ? 'Things you gathered and made yourself. Gift them to your partner!'
+          : 'The shared storage — crafting and decorating use personal items first, then these.'}
+      </div>
+      {entries.length === 0 && <div className="subtitle">Nothing here yet — go explore and gather!</div>}
+      {entries.map(row)}
     </Sheet>
   );
 }
 
 // ---------------------------------------------------------------- crafting
 export function CraftingPanel({ onClose, onToast }: { onClose: () => void; onToast: (t: { kind: 'info' | 'success' | 'error'; text: string }) => void }) {
-  useGameTick([EV.INV, EV.UNLOCKS]);
-  const has = (id: string) => store.inventory[id] ?? 0;
+  useGameTick([EV.INV, EV.PERSONAL, EV.UNLOCKS]);
+  const has = (id: string) => (store.personalMine[id] ?? 0) + (store.inventory[id] ?? 0);
   const isUnlocked = (recipeId: string) => {
     const r = RECIPES.find((x) => x.id === recipeId)!;
     return !r.unlockedBy || store.quests[r.unlockedBy]?.done || store.unlocks.includes(r.unlockedBy);
@@ -92,11 +107,14 @@ export function CraftingPanel({ onClose, onToast }: { onClose: () => void; onToa
         const canAfford = Object.entries(r.cost).every(([item, need]) => has(item) >= need);
         const resultName = FURNITURE_MAP[r.result]?.name ?? ROOM_STYLES.find((s) => s.id === r.result)?.name ?? r.result.replace(/_/g, ' ');
         return (
-          <div key={r.id} className={`card ${!unlocked ? 'dim' : ''}`}>
+          <div key={r.id} className={`card craft-card ${!unlocked ? 'dim' : ''}`}>
             <div className="row">
-              <div>
-                <div className="item-name">{resultName}</div>
-                <div className="item-desc">{r.desc}</div>
+              <div className="craft-head">
+                <ItemIcon id={r.result} size={56} />
+                <div>
+                  <div className="item-name">{resultName}</div>
+                  <div className="item-desc">{r.desc}</div>
+                </div>
               </div>
               <button
                 className="btn small"
@@ -111,8 +129,9 @@ export function CraftingPanel({ onClose, onToast }: { onClose: () => void; onToa
             </div>
             <div className="cost-line">
               {Object.entries(r.cost).map(([item, need]) => (
-                <span key={item} className={has(item) >= need ? 'cost-ok' : 'cost-miss'}>
-                  {RESOURCE_MAP[item]?.name ?? item.replace(/_/g, ' ')} {Math.min(has(item), need)}/{need}
+                <span key={item} className={`cost-chip ${has(item) >= need ? 'cost-ok' : 'cost-miss'}`}>
+                  <ItemIcon id={item} size={22} />
+                  {itemLabel(item)} {Math.min(has(item), need)}/{need}
                 </span>
               ))}
             </div>
@@ -238,6 +257,14 @@ export function JournalPanel({ onClose, onToast }: { onClose: () => void; onToas
 }
 
 // ---------------------------------------------------------------- map
+const MAP_SPOTS: { id: RegionId; left: string; top: string; emoji: string }[] = [
+  { id: 'snow', left: '10%', top: '6%', emoji: '❄️' },
+  { id: 'forest', left: '72%', top: '4%', emoji: '🌲' },
+  { id: 'home', left: '44%', top: '38%', emoji: '🏡' },
+  { id: 'seaside', left: '6%', top: '72%', emoji: '🌊' },
+  { id: 'valley', left: '70%', top: '70%', emoji: '🍄' },
+];
+
 export function MapPanel({ onClose, region }: { onClose: () => void; region: string }) {
   useGameTick([EV.REGIONS]);
   const travel = (r: RegionId) => {
@@ -245,23 +272,30 @@ export function MapPanel({ onClose, region }: { onClose: () => void; region: str
     onClose();
   };
   return (
-    <Sheet title="World Map" onClose={onClose}>
-      {REGIONS.map((r) => {
-        const unlocked = store.regions.includes(r.id);
-        return (
-          <div key={r.id} className={`card ${!unlocked ? 'dim' : ''}`}>
-            <div className="row">
-              <div>
-                <div className="item-name">{r.name}{r.id === region ? ' — you are here' : ''}</div>
-                <div className="item-desc">{unlocked ? r.desc : 'Still hidden beyond the story…'}</div>
-              </div>
-              {unlocked && r.id !== region && (
-                <button className="btn small" onClick={() => travel(r.id)}>Travel</button>
-              )}
-            </div>
-          </div>
-        );
-      })}
+    <Sheet title="Adventure Map" onClose={onClose}>
+      <div className="adventure-map">
+        <div className="map-sea" />
+        <div className="map-island" />
+        <div className="map-path" />
+        {MAP_SPOTS.map((spot) => {
+          const r = REGIONS.find((x) => x.id === spot.id)!;
+          const unlocked = store.regions.includes(r.id);
+          const here = r.id === region;
+          return (
+            <button
+              key={r.id}
+              className={`map-pin ${here ? 'here' : ''} ${!unlocked ? 'locked' : ''}`}
+              style={{ left: spot.left, top: spot.top }}
+              onClick={() => unlocked && !here && travel(r.id)}
+              title={unlocked ? r.desc : 'Still hidden beyond the story…'}
+            >
+              <span className="map-pin-emoji">{unlocked ? spot.emoji : '❓'}</span>
+              <span className="map-pin-label">{r.name}{here ? ' — you are here' : ''}</span>
+              {unlocked && !here && <span className="map-pin-go">Travel</span>}
+            </button>
+          );
+        })}
+      </div>
       <div className="card">
         <div className="item-name">Discoveries ({store.discoveries.length})</div>
         <div className="item-desc">{store.discoveries.length ? store.discoveries.map((d) => d.replace(/_/g, ' ')).join(' · ') : 'Explore to find secrets.'}</div>
@@ -358,9 +392,12 @@ export function DecoratePanel({ onClose, region, onToast }: { onClose: () => voi
       {furniture.map(([id, n]) => (
         <div key={id} className="card">
           <div className="row">
-            <div>
-              <div className="item-name">{FURNITURE_MAP[id]?.name}</div>
-              <div className="item-desc">x{n} in storage</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <ItemIcon id={id} size={44} />
+              <div>
+                <div className="item-name">{FURNITURE_MAP[id]?.name}</div>
+                <div className="item-desc">x{n} in storage</div>
+              </div>
             </div>
             <button className="btn small" onClick={() => { if (!inHome) return note(); bus.emit(EV.DECORATE_MODE, { active: true, mode: 'place', item: id }); onClose(); }}>Place</button>
           </div>
