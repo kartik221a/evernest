@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ALL_QUESTS, QUEST_MAP, MAIN_CHAIN_ORDER } from '@evernest/shared';
+import { ALL_QUESTS, QUEST_MAP, MAIN_CHAIN_ORDER, type QuestDef } from '@evernest/shared';
 import { bus, EV } from '../net/bus.js';
 import { store, gameClient } from '../net/gameClient.js';
 import { audio } from '../audio/engine.js';
 import * as api from '../net/supabaseClient.js';
+import { resetClock, gameTime } from '../util/worldClock.js';
 import { AuthScreen, CharacterCreator, SetupScreen, WorldHub } from './Screens.js';
 import {
   InventoryPanel, CraftingPanel, QuestPanel, JournalPanel, MapPanel, SettingsPanel, PausePanel, DecoratePanel, PhotoComposer,
 } from './Panels.js';
+import { MiniMap } from './MiniMap.js';
 import { Icons } from './Icons.js';
 
 export type Phase = 'boot' | 'menu' | 'auth' | 'setup' | 'character' | 'hub' | 'connecting' | 'game';
@@ -147,6 +149,7 @@ export function App() {
 
   // ------------------------------------------------------------- actions
   const enterWorld = useCallback(() => {
+    resetClock();
     bus.emit(EV.START_GAME, { region: 'garden' });
     setRegion('garden');
     setPhase('game');
@@ -311,23 +314,7 @@ export function App() {
           <button className="btn small" onClick={() => setPanel('inventory')}>Give gift</button>
         </div>
       )}
-      {dialog && (
-        <div className="panel dialog">
-          <div>
-            <span className="npc-name">{dialog.name}</span>
-            <span className="npc-role">{dialog.role}</span>
-          </div>
-          <div className="npc-line">{dialog.lines[dialog.line]}</div>
-          <div className="dlg-actions">
-            {dialog.line < dialog.lines.length - 1 ? (
-              <button className="btn" onClick={() => setDialog({ ...dialog, line: dialog.line + 1 })}>Next</button>
-            ) : (
-              <button className="btn" onClick={() => setDialog(null)}>See you!</button>
-            )}
-            <button className="btn ghost" onClick={() => setDialog(null)}>Skip</button>
-          </div>
-        </div>
-      )}
+      {dialog && <NpcDialog dialog={dialog} onLine={(line) => setDialog({ ...dialog, line })} onClose={() => setDialog(null)} />}
       <div className="toasts">
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`}>{t.text}</div>
@@ -395,9 +382,14 @@ function HudTop(props: {
   onPhoto: () => void;
 }) {
   const offs = React.useRef<(() => void)[]>([]);
+  const [clock, setClock] = useState(gameTime().label);
   React.useEffect(() => {
     offs.current.push(bus.on(EV.START_GAME, () => props.onRegion('garden')));
-    return () => offs.current.forEach((o) => o());
+    const t = setInterval(() => setClock(gameTime().label), 1000);
+    return () => {
+      offs.current.forEach((o) => o());
+      clearInterval(t);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   void offs;
@@ -409,19 +401,101 @@ function HudTop(props: {
           {props.worldName || 'Evernest'}
         </span>
         <span className="chip">{regionName(props.region)}</span>
+        {props.region !== 'home' && <span className="chip clock-chip">🕑 {clock}</span>}
       </div>
       <div className="hud-top-right">
-        <button className="hud-icon" title="Decorate home (in the cottage)" onClick={() => props.onPanel('decorate')}><Icons.plant /></button>
-        <button className="hud-icon" title="Inventory (I)" onClick={() => props.onPanel('inventory')}><Icons.bag /></button>
-        <button className="hud-icon" title="Crafting (C)" onClick={() => props.onPanel('craft')}><Icons.hammer /></button>
-        <button className="hud-icon" title="Quests (Q)" onClick={() => props.onPanel('quests')}><Icons.book /></button>
-        <button className="hud-icon" title="Journal (J)" onClick={() => props.onPanel('journal')}><Icons.letter /></button>
-        <button className="hud-icon" title="World map (M)" onClick={() => props.onPanel('map')}><Icons.map /></button>
-        <button className="hud-icon" title="Take a photo" onClick={props.onPhoto}><Icons.camera /></button>
-        <button className="hud-icon" title="Pause (Esc)" onClick={() => props.onPanel('pause')}><Icons.pause /></button>
+        <MiniMap region={props.region} onOpen={() => props.onPanel('map')} />
+        <div className="hud-icons-row">
+          <button className="hud-icon" title="Decorate home (in the cottage)" onClick={() => props.onPanel('decorate')}><Icons.plant /></button>
+          <button className="hud-icon" title="Inventory (I)" onClick={() => props.onPanel('inventory')}><Icons.bag /></button>
+          <button className="hud-icon" title="Crafting (C)" onClick={() => props.onPanel('craft')}><Icons.hammer /></button>
+          <button className="hud-icon" title="Quests (Q)" onClick={() => props.onPanel('quests')}><Icons.book /></button>
+          <button className="hud-icon" title="Journal (J)" onClick={() => props.onPanel('journal')}><Icons.letter /></button>
+          <button className="hud-icon" title="Take a photo" onClick={props.onPhoto}><Icons.camera /></button>
+          <button className="hud-icon" title="Pause (Esc)" onClick={() => props.onPanel('pause')}><Icons.pause /></button>
+        </div>
       </div>
     </>
   );
+}
+
+// ------------------------------------------------------------- NPC dialog with quest flow
+function NpcDialog({ dialog, onLine, onClose }: { dialog: DialogState; onLine: (line: number) => void; onClose: () => void }) {
+  useGameTick([EV.QUESTS, EV.INV]);
+  const quest = npcQuestState(dialog.npcId);
+  const last = dialog.line >= dialog.lines.length - 1;
+  return (
+    <div className="panel dialog">
+      <div>
+        <span className="npc-name">{dialog.name}</span>
+        <span className="npc-role">{dialog.role}</span>
+      </div>
+      <div className="npc-line">{dialog.lines[dialog.line]}</div>
+      {quest && (
+        <div className={`quest-offer ${quest.kind}`}>
+          {quest.kind === 'offer' && (
+            <>
+              <div className="qo-title">{quest.def.title}</div>
+              <div className="qo-summary">{quest.def.summary}</div>
+              <div className="qo-steps">
+                {quest.def.steps.map((s, i) => (
+                  <div key={i}>· {s.desc}</div>
+                ))}
+              </div>
+              {quest.def.rewardUnlocks?.length ? (
+                <div className="qo-reward">Rewards: new recipes &amp; surprises</div>
+              ) : null}
+              <button className="btn small" onClick={() => {
+                gameClient.sendAction('questTalk', { npcId: dialog.npcId });
+                onClose();
+              }}>Accept quest</button>
+            </>
+          )}
+          {quest.kind === 'progress' && (
+            <>
+              <div className="qo-title">{quest.def.title} — in progress</div>
+              <div className="qo-summary">→ {quest.def.steps[Math.min(quest.step, quest.def.steps.length - 1)].desc}</div>
+            </>
+          )}
+          {quest.kind === 'done' && <div className="qo-title">“Thank you for everything you two have made.”</div>}
+        </div>
+      )}
+      <div className="dlg-actions">
+        {!last ? (
+          <button className="btn" onClick={() => onLine(dialog.line + 1)}>Next</button>
+        ) : (
+          <button className="btn" onClick={onClose}>See you!</button>
+        )}
+        <button className="btn ghost" onClick={onClose}>Skip</button>
+      </div>
+    </div>
+  );
+}
+
+function npcQuestState(npcId: string): { kind: 'offer' | 'progress' | 'done'; def: QuestDef; step: number } | null {
+  const quests = Object.values(QUEST_MAP).filter((q) => q.npc === npcId);
+  if (!quests.length) return null;
+  // prefer the earliest main-chain quest, then side quests
+  quests.sort((a, b) => (a.chapter ?? 99) - (b.chapter ?? 99));
+  for (const def of quests) {
+    const state = store.quests[def.id];
+    if (state?.started && !state.done) return { kind: 'progress', def, step: state.step };
+    if (state?.done) continue;
+    if (questAvailableLocally(def)) return { kind: 'offer', def, step: 0 };
+  }
+  const anyDone = quests.every((q) => store.quests[q.id]?.done);
+  if (anyDone) return { kind: 'done', def: quests[0], step: 0 };
+  return null;
+}
+
+function questAvailableLocally(def: QuestDef): boolean {
+  if (store.quests[def.id]) return false;
+  const idx = MAIN_CHAIN_ORDER.indexOf(def.id);
+  if (idx >= 0) {
+    for (let i = 0; i < idx; i++) if (!store.quests[MAIN_CHAIN_ORDER[i]]?.done) return false;
+    return true;
+  }
+  return store.regions.includes(def.region);
 }
 
 const REGION_NAMES: Record<string, string> = {
