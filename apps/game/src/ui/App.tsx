@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ALL_QUESTS, QUEST_MAP, MAIN_CHAIN_ORDER, type QuestDef } from '@evernest/shared';
 import { bus, EV } from '../net/bus.js';
 import { store, gameClient } from '../net/gameClient.js';
@@ -7,7 +7,7 @@ import * as api from '../net/supabaseClient.js';
 import { resetClock, gameTime } from '../util/worldClock.js';
 import { AuthScreen, CharacterCreator, SetupScreen, WorldHub } from './Screens.js';
 import {
-  InventoryPanel, CraftingPanel, QuestPanel, JournalPanel, MapPanel, SettingsPanel, PausePanel, DecoratePanel, PhotoComposer,
+  InventoryPanel, CraftingPanel, QuestPanel, ProgressPanel, TogetherPanel, JournalPanel, MapPanel, SettingsPanel, PausePanel, DecoratePanel, PhotoComposer,
 } from './Panels.js';
 import { MiniMap } from './MiniMap.js';
 import { Icons } from './Icons.js';
@@ -36,7 +36,7 @@ interface DialogState {
   lines: string[];
   line: number;
 }
-type PanelId = 'inventory' | 'craft' | 'quests' | 'journal' | 'map' | 'settings' | 'pause' | 'decorate' | null;
+type PanelId = 'inventory' | 'craft' | 'quests' | 'progress' | 'together' | 'journal' | 'map' | 'settings' | 'pause' | 'decorate' | null;
 
 let toastId = 0;
 
@@ -102,6 +102,7 @@ export function App() {
       bus.on(EV.NPC_DIALOG, (d: { npcId: string; name: string; role: string; lines: string[] }) => {
         setDialog({ ...d, line: 0 });
       }),
+      bus.on(EV.GAME_READY, (r: { region: string }) => { setRegion(r.region); setPrompt(null); }),
       bus.on(EV.NEARBY_CHANGED, (p) => setPrompt(p)),
       bus.on(EV.CONNECT_STATE, (s) => {
         setConnectState(s);
@@ -127,7 +128,8 @@ export function App() {
 
   // partner proximity pill
   useEffect(() => {
-    const p = [...store.players.values()].find((pl) => pl.region === region);
+    // Never treat our own session as the partner (the server echoes our join)
+    const p = [...store.players.values()].find((pl) => pl.region === region && pl.sessionId !== store.sessionId);
     setPartnerNear(p ? { name: p.name } : null);
   }, [tick, region]);
 
@@ -141,6 +143,8 @@ export function App() {
       if (k === 'i') setPanel((p) => (p === 'inventory' ? null : 'inventory'));
       if (k === 'c') setPanel((p) => (p === 'craft' ? null : 'craft'));
       if (k === 'q') setPanel((p) => (p === 'quests' ? null : 'quests'));
+      if (k === 'p') setPanel((p) => (p === 'progress' ? null : 'progress'));
+      if (k === 't') setPanel((p) => (p === 'together' ? null : 'together'));
       if (k === 'j') setPanel((p) => (p === 'journal' ? null : 'journal'));
       if (k === 'm') setPanel((p) => (p === 'map' ? null : 'map'));
     };
@@ -288,7 +292,10 @@ export function App() {
 
   // ------------------------------------------------------------- game HUD
   const worldDot = connectState.state === 'connected' ? 'ok' : connectState.state === 'reconnecting' || connectState.state === 'connecting' ? 'warn' : 'bad';
-  const tracker = useMemo(() => currentTracker(), [tick]);
+  // NOTE: no useMemo here — a hook placed after the early returns above made
+  // React throw "rendered more hooks than the previous render" (#310) the moment
+  // the phase became 'game', blanking the entire HUD and leaving only the canvas.
+  const tracker = currentTracker();
 
   return (
     <>
@@ -332,6 +339,8 @@ export function App() {
       {panel === 'quests' && <QuestPanel onClose={() => setPanel(null)} />}
       {panel === 'journal' && <JournalPanel onClose={() => setPanel(null)} onToast={pushToast} />}
       {panel === 'map' && <MapPanel onClose={() => setPanel(null)} region={region} />}
+      {panel === 'progress' && <ProgressPanel onClose={() => setPanel(null)} onToast={pushToast} region={region} />}
+      {panel === 'together' && <TogetherPanel onClose={() => setPanel(null)} region={region} onOpenInventory={() => setPanel('inventory')} partnerName={partnerNear?.name} onToast={pushToast} />}
       {panel === 'settings' && <SettingsPanel onClose={() => setPanel(null)} onLogout={logout} />}
       {panel === 'pause' && <PausePanel onClose={() => setPanel(null)} onOpen={(p) => setPanel(p)} onLogout={logout} />}
       {panel === 'decorate' && <DecoratePanel onClose={() => setPanel(null)} region={region} onToast={pushToast} />}
@@ -404,23 +413,34 @@ function HudTop(props: {
         <span className="chip">{regionName(props.region)}</span>
         {props.region !== 'home' && <span className="chip clock-chip">🕑 {clock}</span>}
       </div>
+      <nav className="action-bar" aria-label="Game menu">
+        <button className="action-btn" title="Adventure map (M)" onClick={() => props.onPanel('map')}>
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M2.5 4.8 7.5 3l5 1.8 5-1.8v11.4l-5 1.8-5-1.8-5 1.8V4.8Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><path d="M7.5 3v12M12.5 4.8v12" stroke="currentColor" strokeWidth="1.2" /></svg>
+          <span>Map</span>
+        </button>
+        <button className="action-btn" title="Build &amp; decorate our cottage" onClick={() => props.onPanel('decorate')}>
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 9.4 10 3.4l7 6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /><path d="M4.6 9v7h10.8V9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /><path d="M8.4 16v-4h3.2v4" stroke="currentColor" strokeWidth="1.3" /></svg>
+          <span>Build</span>
+        </button>
+        <button className="action-btn" title="Crafting, inventory &amp; quests (P)" onClick={() => props.onPanel('progress')}>
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m10 1.8 2.3 4.9 5.2.7-3.8 3.7.9 5.3-4.6-2.5-4.6 2.5.9-5.3L2.5 7.4l5.2-.7L10 1.8Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>
+          <span>Progress</span>
+        </button>
+        <button className="action-btn" title="Moments together (T)" onClick={() => props.onPanel('together')}>
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 17s-6.4-4.2-7.6-8.2C1.6 5.9 3.3 3.6 5.8 3.6c1.7 0 3.1.9 4.2 2.3 1.1-1.4 2.5-2.3 4.2-2.3 2.5 0 4.2 2.3 3.4 5.2C16.4 12.8 10 17 10 17Z" fill="currentColor" opacity="0.9" /></svg>
+          <span>Together</span>
+        </button>
+        <button className="action-btn" title="How to play — the game guide" onClick={() => window.open('/how-to-play', '_blank', 'noopener')}>
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 3.8h8.6a2 2 0 0 1 2 2V16a1.4 1.4 0 0 0-1.4-1.4H4a1.6 1.6 0 0 1-1.6-1.6V5.4A1.6 1.6 0 0 1 4 3.8Z" stroke="currentColor" strokeWidth="1.5" /><path d="M6 7h6M6 9.6h4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" /></svg>
+          <span>Guide</span>
+        </button>
+      </nav>
       <div className="hud-top-right">
         <MiniMap region={props.region} onOpen={() => props.onPanel('map')} />
         <div className="hud-icons-row">
-          <button className="hud-icon" title="How to play — the game guide" onClick={() => window.open('/how-to-play', '_blank', 'noopener')}>
-            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <circle cx="10" cy="10" r="8.4" stroke="currentColor" strokeWidth="1.6" />
-              <path d="M7.6 7.6a2.4 2.4 0 1 1 3.3 2.2c-.7.3-.9.7-.9 1.4v.4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-              <circle cx="10" cy="14.6" r="1" fill="currentColor" />
-            </svg>
-          </button>
-          <button className="hud-icon" title="Decorate home (in the cottage)" onClick={() => props.onPanel('decorate')}><Icons.plant /></button>
-          <button className="hud-icon" title="Inventory (I)" onClick={() => props.onPanel('inventory')}><Icons.bag /></button>
-          <button className="hud-icon" title="Crafting (C)" onClick={() => props.onPanel('craft')}><Icons.hammer /></button>
-          <button className="hud-icon" title="Quests (Q)" onClick={() => props.onPanel('quests')}><Icons.book /></button>
-          <button className="hud-icon" title="Journal (J)" onClick={() => props.onPanel('journal')}><Icons.letter /></button>
-          <button className="hud-icon" title="Take a photo" onClick={props.onPhoto}><Icons.camera /></button>
-          <button className="hud-icon" title="Pause (Esc)" onClick={() => props.onPanel('pause')}><Icons.pause /></button>
+          <button className="hud-icon" title="Take a photo of the moment" onClick={props.onPhoto}><Icons.camera /></button>
+          <button className="hud-icon" title="Journal — memories (J)" onClick={() => props.onPanel('journal')}><Icons.letter /></button>
+          <button className="hud-icon" title="Pause menu (Esc)" onClick={() => props.onPanel('pause')}><Icons.pause /></button>
         </div>
       </div>
     </>
